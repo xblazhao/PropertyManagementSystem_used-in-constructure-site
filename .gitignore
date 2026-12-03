@@ -1,0 +1,11 @@
+out/
+target/
+data/
+.tmp/
+.playwright-cli/
+.java-sources
+*.log
+config/application.properties
+web/node_modules/
+.idea/
+*.iws

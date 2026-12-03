@@ -1,0 +1,7 @@
+# 复制为 config/application.properties 后按本机 MySQL 修改。
+db.url=jdbc:mysql://localhost:3306/wuye?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+db.username=root
+db.password=请填写本机MySQL密码
+db.pool.maximumSize=10
+db.pool.minimumIdle=2
+db.pool.connectionTimeout=10000
