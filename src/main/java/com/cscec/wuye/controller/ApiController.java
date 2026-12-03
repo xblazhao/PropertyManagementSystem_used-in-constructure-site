@@ -95,7 +95,7 @@ public final class ApiController implements HttpHandler {
                 Map<String, String> parameters = query(exchange);
                 DashboardFilter filter = new DashboardFilter(parameters.getOrDefault("year", Year.now().toString()),
                         parameters.getOrDefault("projectId", ""), parameters.getOrDefault("branch", ""),
-                        parameters.getOrDefault("mode", ""));
+                        parameters.getOrDefault("mode", ""), parameters.getOrDefault("scope", ""));
                 json(exchange, 200, businessService.dashboard(user, filter));
                 return;
             }
@@ -261,8 +261,13 @@ public final class ApiController implements HttpHandler {
     }
 
     private static RecordFilter recordFilter(Map<String, String> parameters) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (String key : List.of("type", "parentId", "name", "username", "phone", "organizationType", "organizationId", "roleId", "userId")) {
+            String value = parameters.getOrDefault(key, "").trim();
+            if (!value.isEmpty()) fields.put(key, value);
+        }
         return new RecordFilter(parameters.getOrDefault("projectId", ""), parameters.getOrDefault("status", ""),
-                parameters.getOrDefault("month", ""), parameters.getOrDefault("keyword", ""));
+                parameters.getOrDefault("month", ""), parameters.getOrDefault("keyword", ""), fields);
     }
 
     private static String csv(String value) {

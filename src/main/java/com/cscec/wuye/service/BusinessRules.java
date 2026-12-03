@@ -73,7 +73,6 @@ final class BusinessRules {
             row.put("status", number(row.get("receivedAmount")) == 0 ? "未缴纳"
                     : number(row.get("arrears")) == 0 ? "已缴清" : "部分缴纳");
         }
-        if ("users".equals(module)) validateUser(store, row);
         if (BusinessService.PAYMENT_MODULES.contains(module)) validatePayment(store, module, row);
         if ("attendance".equals(module)) validateAttendance(store, row);
     }
@@ -185,18 +184,6 @@ final class BusinessRules {
         }
     }
 
-    private static void validateUser(BusinessService store, Map<String, Object> row) {
-        String username = str(row.get("username")).trim();
-        if (username.isEmpty()) throw new IllegalArgumentException("登录账号不能为空");
-        boolean duplicate = store.table("users").stream().anyMatch(user -> username.equalsIgnoreCase(str(user.get("username")))
-                && !str(row.get("id")).equals(str(user.get("id"))));
-        if (duplicate) throw new IllegalArgumentException("登录账号已存在");
-        if (!Set.of("ADMIN", "USER").contains(str(row.get("role")))) throw new IllegalArgumentException("账户角色无效");
-        if ("USER".equals(str(row.get("role"))) && str(row.get("projectId")).isEmpty()) {
-            throw new IllegalArgumentException("普通用户必须分配所属项目");
-        }
-    }
-
     private static void validateAttendance(BusinessService store, Map<String, Object> row) {
         String projectId = str(row.get("projectId"));
         Map<String, Object> project = store.find("organizations", projectId);
@@ -242,24 +229,28 @@ final class BusinessRules {
         }
     }
 
-    static Map<String, Object> dashboard(BusinessService store, Map<String, Object> user, String year, String projectId, String branch, String mode) throws java.io.IOException {
+    static Map<String, Object> dashboard(BusinessService store, Map<String, Object> user, String year, String projectId,
+                                         String branch, String mode, Set<String> projectScope) throws java.io.IOException {
         Set<String> allowedProjects = store.table("organizations").stream()
                 .filter(row -> "项目".equals(str(row.get("type"))))
+                .map(new OrganizationAccess(store.table("organizations"))::describe)
                 .filter(row -> branch.isEmpty() || branch.equals(str(row.get("branch"))))
-                .map(row -> str(row.get("id"))).collect(Collectors.toSet());
+                .map(row -> str(row.get("id")))
+                .filter(id -> projectScope == null || projectScope.contains(id)).collect(Collectors.toSet());
+        boolean restricted = projectScope != null || !branch.isEmpty();
         List<Map<String, Object>> revenues = new ArrayList<>();
         revenues.addAll(store.table("revenueNew"));
         revenues.addAll(store.table("revenueOld"));
         revenues = revenues.stream().filter(row -> matches(row, year, projectId, mode)
                 && (projectId.isEmpty() || projectId.equals(str(row.get("projectId"))))
-                && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId"))))).toList();
+                && (!restricted || allowedProjects.contains(str(row.get("projectId"))))).toList();
         double income = revenues.stream().mapToDouble(row -> number(row.get("income"))).sum();
         double cost = 0;
         Map<String, Double> monthlyCost = new HashMap<>();
         for (String module : BusinessService.PAYMENT_MODULES) {
             for (Map<String, Object> row : store.table(module)) {
                 if (matches(row, year, projectId, mode)
-                        && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId"))))
+                        && (!restricted || allowedProjects.contains(str(row.get("projectId"))))
                         && "已审批".equals(str(row.get("status")))) {
                     double value = number(row.get("amount"));
                     cost += value;
@@ -268,11 +259,11 @@ final class BusinessRules {
             }
         }
         double receivable = store.table("subcontractFees").stream().filter(row -> matches(row, year, projectId, mode)
-                        && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId")))))
+                        && (!restricted || allowedProjects.contains(str(row.get("projectId")))))
                 .mapToDouble(row -> number(row.get("arrears"))).sum();
         Map<String, Double> feeCollections = new LinkedHashMap<>();
         store.table("subcontractFees").stream().filter(row -> matches(row, year, projectId, mode)
-                        && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId")))))
+                        && (!restricted || allowedProjects.contains(str(row.get("projectId")))))
                 .forEach(row -> feeCollections.merge(str(row.getOrDefault("feeType", "其他费用")),
                         number(row.get("receivedAmount")), Double::sum));
         List<Map<String, Object>> subcontractCollections = feeCollections.entrySet().stream()
@@ -280,14 +271,14 @@ final class BusinessRules {
                 .sorted((a, b) -> Double.compare(number(b.get("value")), number(a.get("value")))).toList();
         double subcontractCollected = feeCollections.values().stream().mapToDouble(Double::doubleValue).sum();
         double ciSaving = store.table("ciSavings").stream().filter(row -> matches(row, year, projectId, mode)
-                        && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId")))))
+                        && (!restricted || allowedProjects.contains(str(row.get("projectId")))))
                 .mapToDouble(row -> number(row.get("actualSaving"))).sum();
         double securitySaving = store.table("securityCosts").stream().filter(row -> matches(row, year, projectId, mode)
-                        && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId")))))
+                        && (!restricted || allowedProjects.contains(str(row.get("projectId")))))
                 .mapToDouble(row -> number(row.get("layoutSaving")) + number(row.get("managerSaving"))
                         + number(row.get("otherSaving"))).sum();
         double managementSaving = store.table("plans").stream().filter(row -> matches(row, year, projectId, mode)
-                        && (branch.isEmpty() || allowedProjects.contains(str(row.get("projectId")))))
+                        && (!restricted || allowedProjects.contains(str(row.get("projectId")))))
                 .mapToDouble(row -> number(row.get("valueCreation"))).sum();
         double balance = store.table("accounts").stream()
                 .filter(row -> projectId.isEmpty() || projectId.equals(str(row.get("projectId"))))
@@ -317,7 +308,7 @@ final class BusinessRules {
             if (!"项目".equals(str(project.get("type")))) continue;
             String id = str(project.get("id"));
             if (!projectId.isEmpty() && !projectId.equals(id)) continue;
-            if (!branch.isEmpty() && !allowedProjects.contains(id)) continue;
+            if (restricted && !allowedProjects.contains(id)) continue;
             double projectIncome = revenues.stream().filter(row -> id.equals(str(row.get("projectId"))))
                     .mapToDouble(row -> number(row.get("income"))).sum();
             double projectCost = 0;

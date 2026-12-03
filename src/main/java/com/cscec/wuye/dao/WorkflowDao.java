@@ -53,9 +53,7 @@ public final class WorkflowDao {
                     for (Node node : flow.nodes) {
                         try (PreparedStatement statement = connection.prepareStatement("""
                                 INSERT INTO wuye_wf_node(id, flow_id, node_order, node_name, approver_type, approver_value, time_limit_hours)
-                                VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE
-                                node_name = VALUES(node_name), approver_type = VALUES(approver_type),
-                                approver_value = VALUES(approver_value), time_limit_hours = VALUES(time_limit_hours)
+                                VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id
                                 """)) {
                             statement.setString(1, "FN-" + flow.module + "-" + node.order);
                             statement.setString(2, flowId);
@@ -259,6 +257,29 @@ public final class WorkflowDao {
             return flows;
         } catch (SQLException e) {
             throw new IOException("读取流程定义失败：" + e.getMessage(), e);
+        }
+    }
+
+    public List<Map<String, Object>> configurableNodes() throws IOException {
+        try (Connection connection = database.connection()) {
+            return list(connection, """
+                    SELECT n.id, d.module, d.flow_name, n.node_order, n.node_name, n.approver_type,
+                           n.approver_value, n.time_limit_hours
+                    FROM wuye_wf_node n JOIN wuye_wf_definition d ON d.id = n.flow_id
+                    ORDER BY d.flow_name, n.node_order
+                    """);
+        } catch (SQLException e) {
+            throw new IOException("读取审批节点配置失败", e);
+        }
+    }
+
+    public void updateApprover(Connection connection, String id, String type, String value) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE wuye_wf_node SET approver_type = ?, approver_value = ? WHERE id = ?")) {
+            statement.setString(1, type);
+            statement.setString(2, value);
+            statement.setString(3, id);
+            statement.executeUpdate();
         }
     }
 

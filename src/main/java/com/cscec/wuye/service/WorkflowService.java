@@ -21,9 +21,11 @@ import static com.cscec.wuye.util.RecordValues.str;
 /** Selects approvers and advances persisted workflow tasks. */
 final class WorkflowService {
     private final WorkflowDao dao;
+    private final AccessAdministration access;
 
-    WorkflowService(WorkflowDao dao) {
+    WorkflowService(WorkflowDao dao, AccessAdministration access) {
         this.dao = dao;
+        this.access = access;
     }
 
     void initialize(BusinessService service) throws IOException {
@@ -124,6 +126,9 @@ final class WorkflowService {
 
     private boolean canApprove(ApprovalTask task, Map<String, Object> user) {
         if (task == null) return false;
+        if ("ORG_ROLE".equals(task.approverType())) {
+            return access.canAssignRole(user, task.approverValue(), task.projectId());
+        }
         if (BusinessService.isAdmin(user)) return true;
         if (!str(user.get("projectId")).equals(str(task.projectId()))) return false;
         if (str(user.get("username")).equals(str(task.assignee()))) return true;
@@ -148,7 +153,48 @@ final class WorkflowService {
     }
 
     List<Map<String, Object>> definitions() throws IOException {
-        return dao.definitions();
+        List<Map<String, Object>> definitions = dao.definitions();
+        for (var flow : definitions) {
+            if (!(flow.get("nodes") instanceof List<?> nodes)) continue;
+            for (Object value : nodes) {
+                if (value instanceof Map<?, ?> node && "ORG_ROLE".equals(node.get("approverType"))) {
+                    // DAO returns the mutable maps used by the response.
+                    @SuppressWarnings("unchecked") var response = (Map<String, Object>) node;
+                    response.put("approverValue", roleName(str(node.get("approverValue"))));
+                }
+            }
+        }
+        return definitions;
+    }
+
+    List<Map<String, Object>> configurableNodes() throws IOException {
+        List<Map<String, Object>> nodes = dao.configurableNodes();
+        for (var node : nodes) {
+            String value = str(node.get("approverValue"));
+            boolean configured = "ORG_ROLE".equals(node.get("approverType"));
+            node.put("roleId", configured ? value : "");
+            node.put("approverRole", configured ? roleName(value) : value);
+        }
+        return nodes;
+    }
+
+    private String roleName(String id) {
+        return access.role(id).map(role -> str(role.get("name"))).orElse(id);
+    }
+
+    Node defaultNode(String module, int order) {
+        return builtInFlows().stream().filter(flow -> module.equals(flow.module())).flatMap(flow -> flow.nodes().stream())
+                .filter(node -> node.order() == order).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("该节点没有内置审批规则"));
+    }
+
+    void bindRole(Connection connection, String id, String type, String value) throws SQLException {
+        dao.updateApprover(connection, id, type, value);
+    }
+
+    void validateRoleCandidates(List<Node> nodes, String projectId, List<Map<String, Object>> users) {
+        nodes.stream().filter(node -> "ORG_ROLE".equals(node.approverType()))
+                .forEach(node -> candidate(users, projectId, node, ""));
     }
 
     void deleteByRecord(Connection connection, String module, String recordId) throws SQLException {
@@ -219,17 +265,22 @@ final class WorkflowService {
     }
 
     private Approver candidate(List<Map<String, Object>> users, String projectId, Node node, String initiator) {
-        return users.stream()
+        var match = users.stream()
                 .filter(user -> !"停用".equals(str(user.get("status"))) && matches(user, projectId, node))
-                .min(Comparator.comparing(user -> initiator.equals(str(user.get("username")))))
-                .or(() -> users.stream().filter(BusinessService::isAdmin)
-                        .filter(user -> !"停用".equals(str(user.get("status")))).findFirst())
+                .min(Comparator.comparing((Map<String, Object> user) -> initiator.equals(str(user.get("username"))))
+                        .thenComparing(user -> str(user.get("username"))));
+        if (!"ORG_ROLE".equals(node.approverType())) {
+            match = match.or(() -> users.stream().filter(BusinessService::isAdmin)
+                    .filter(user -> !"停用".equals(str(user.get("status")))).findFirst());
+        }
+        return match
                 .map(user -> new Approver(str(user.get("username")), str(user.get("name"))))
                 .orElseThrow(() -> new IllegalStateException("审批节点未找到可用的审批人：" + node.name()));
     }
 
     private boolean matches(Map<String, Object> user, String projectId, Node node) {
         return switch (node.approverType()) {
+            case "ORG_ROLE" -> access.canAssignRole(user, node.approverValue(), projectId);
             case "USER" -> node.approverValue().equals(str(user.get("username")));
             case "ROLE" -> node.approverValue().equals(str(user.get("role")));
             case "PROJECT_POSITION" -> node.approverValue().equals(str(user.get("position")))

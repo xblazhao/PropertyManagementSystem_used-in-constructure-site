@@ -51,10 +51,21 @@
   const serverDate = () => String(state.data.serverTime || new Date().toISOString()).slice(0, 10);
   const serverMonth = () => serverDate().slice(0, 7);
   const isAdmin = () => state.user?.role === 'ADMIN';
+  const canView = key => state.data.allowedModules?.includes(key) ?? (key === 'todo' || isAdmin());
+  const referenceSources = {
+    project: 'projects', supplier: 'suppliers', employee: 'employees', account: 'accounts',
+    purchase: 'purchases', organization: 'organizations', role: 'roleDirectory', userAccount: 'userDirectory'
+  };
+  const menuTitles = {};
+  const registerMenuTitles = items => items.forEach(item => {
+    if (item.children) registerMenuTitles(item.children);
+    else menuTitles[item.key] = item.title;
+  });
+  registerMenuTitles(C.menus);
 
   const projectName = id => state.data.projects?.find(item => item.id === id)?.name || id || '全公司';
   const relationName = (type, id) => {
-    const source = { project: 'projects', supplier: 'suppliers', employee: 'employees', account: 'accounts', purchase: 'purchases' }[type];
+    const source = referenceSources[type];
     const row = (state.data[source] || []).find(item => item.id === id);
     if (!row) return id || '';
     return row.name || row.accountName || row.orderNo || row.materialName || id;
@@ -68,8 +79,10 @@
   const isMoneyField = field => field.money || (field.type === 'number' && /amount|income|cost|price|balance|profit|saving|cap|salary|budget|deposit|payable|received|arrears/i.test(field.key));
   const displayText = (row, field) => {
     const value = row?.[field.key];
+    if (field.type === 'moduleName') return menuTitles[value] || value || '—';
+    if (field.key === 'parentId' && row?.parentName && row.parentName !== '—') return row.parentName;
     if (value == null || value === '') return '—';
-    if (['project', 'supplier', 'employee', 'account', 'purchase'].includes(field.type)) return relationName(field.type, value);
+    if (field.type in referenceSources) return relationName(field.type, value);
     if (field.key === 'projectId') return projectName(value);
     if (isMoneyField(field)) return money(value);
     return String(value);
@@ -95,13 +108,15 @@
     return found;
   };
   const visibleMenus = () => {
-    const walk = items => items.filter(item => !item.admin || isAdmin()).map(item => item.children ? { ...item, children: walk(item.children) } : item);
+    const walk = items => items.filter(item => !item.admin || isAdmin())
+      .map(item => item.children ? { ...item, children: walk(item.children) } : item)
+      .filter(item => item.children ? item.children.length : canView(item.key));
     return walk(C.menus);
   };
   const openPage = key => {
     const schema = C.schemas[key];
     const menu = findMenu(key);
-    if (!schema && !menu) return;
+    if (!menu) return;
     if (!state.tabs.some(tab => tab.key === key)) state.tabs.push({ key, title: schema?.title || menu.title });
     state.active = key;
     if (window.innerWidth <= 720) state.collapsed = true;
@@ -147,6 +162,8 @@
   const refreshBootstrap = async () => {
     state.data = await api('/api/bootstrap');
     state.user = state.data.user;
+    state.tabs = state.tabs.filter(tab => canView(tab.module || tab.key));
+    if (!state.tabs.some(tab => tab.key === state.active)) state.active = 'todo';
     return state.data;
   };
   const refreshCaptcha = async () => {
@@ -337,30 +354,105 @@
     props: { schemaKey: { type: String, required: true }, editorTab: { type: Object, default: null } },
     setup(props) {
       const schema = computed(() => C.schemas[props.schemaKey] || { fields: [] });
-      const filters = reactive({ keyword: '', projectId: '', status: '', month: '' });
+      const filters = reactive({});
       const page = ref(1), size = ref(20), total = ref(0), rows = ref([]);
       const selected = ref([]);
       const dialog = reactive({ saving: false, row: null });
       const form = reactive({});
       const uploads = reactive({});
       const formRef = ref(null);
+      const adminForm = computed(() => ['organizations', 'projects', 'users', 'roles', 'positions', 'permissionSettings', 'workflowNodes'].includes(schema.value.key));
+      const canEdit = computed(() => !schema.value.readonly && !schema.value.summary && (!schema.value.adminWrite || isAdmin()));
+      const projectOptions = computed(() => (state.data.projects || []).filter(project => {
+        const scope = state.data.moduleProjects?.[props.schemaKey];
+        return !scope || scope.includes(project.id);
+      }));
       const listFields = computed(() => schema.value.fields.filter(field => field.list !== false && !['textarea', 'file', 'password'].includes(field.type)).slice(0, 13));
-      const editableFields = computed(() => schema.value.fields.filter(field => !field.auto && !field.readonly));
+      const editableFields = computed(() => {
+        const fields = schema.value.fields.filter(field => !field.auto && (!field.readonly || schema.value.editOnly));
+        if (!isAdmin() && schema.value.noProject && !schema.value.readonly && !schema.value.adminWrite && !schema.value.summary && projectOptions.value.length > 1) {
+          return [C.project(), ...fields];
+        }
+        return fields;
+      });
       const hasStatusColumn = computed(() => Boolean(schema.value.workflow) && !listFields.value.some(field => field.key === 'status'));
+      const canEditRow = row => canEdit.value && !['已审批', '待审批', '已签订'].includes(row.status)
+        && (isAdmin() || row.projectId)
+        && !(schema.value.key === 'roles' && ['ADMIN', 'USER'].includes(row.roleCode));
+      const moduleGroups = computed(() => {
+        const choices = new Set(state.data.grantableModules || []);
+        return C.menus.map(group => ({
+          title: group.children ? group.title : '其他模块',
+          items: (group.children || [group]).flatMap(function leaves(item) {
+            return item.children ? item.children.flatMap(leaves) : [item];
+          }).filter(item => choices.has(item.key))
+        })).filter(group => group.items.length);
+      });
+      const belongsTo = (id, root) => {
+        const organizations = state.data.organizations || [];
+        const visited = new Set();
+        for (let current = id; current && !visited.has(current); current = organizations.find(item => item.id === current)?.parentId) {
+          if (current === root) return true;
+          visited.add(current);
+        }
+        return false;
+      };
+      const optionsFor = (field, values, editing) => {
+        if (field.type === 'select') return (field.options || []).map(option => typeof option === 'object' ? option : { value: option, label: option });
+        if (field.type === 'project') return projectOptions.value.map(row => ({ value: row.id, label: row.name }));
+        let rows = state.data[referenceSources[field.type]] || [];
+        if (field.type === 'organization') {
+          if (field.key === 'parentId') rows = rows.filter(row =>
+            row.type === '公司' || row.type === '分公司' && (!editing || props.schemaKey === 'projects' || values.type === '项目'));
+          else if (values.organizationType) rows = rows.filter(row => row.type === values.organizationType);
+        } else if (field.type === 'role') {
+          rows = rows.filter(row => !['ADMIN', 'USER'].includes(row.roleCode)
+            && (!editing || row.status !== '停用' || row.id === values[field.key])
+            && (!editing || props.schemaKey !== 'positions' || !values.organizationId
+              || row.organizationType === (state.data.organizations || []).find(org => org.id === values.organizationId)?.type)
+            && (!editing || props.schemaKey !== 'workflowNodes' || row.modules?.includes(dialog.row?.module) || row.id === values[field.key]));
+        } else if (field.type === 'userAccount' && editing && values.organizationId) {
+          rows = rows.filter(row => belongsTo(values.organizationId, row.organizationId));
+        }
+        return rows.map(row => ({
+          value: row.id,
+          label: field.type === 'purchase' ? [row.orderNo, row.materialName].filter(Boolean).join('｜')
+            : field.type === 'account' ? row.accountName
+              : field.type === 'userAccount' ? `${row.name} · ${row.username}`
+                : field.type === 'organization' ? [row.name, row.type].filter(Boolean).join(' · ') : row.name
+        }));
+      };
+      const changeRelation = field => {
+        if (props.schemaKey === 'organizations' && field.key === 'type') form.parentId = '';
+        if (props.schemaKey !== 'positions') return;
+        if (field.key === 'organizationType') form.organizationId = '';
+        if (['organizationType', 'organizationId'].includes(field.key)) {
+          form.roleId = '';
+          form.userId = '';
+        }
+      };
+      const generatePassword = () => {
+        const bytes = crypto.getRandomValues(new Uint8Array(12));
+        form.password = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      };
 
       const rules = computed(() => {
         const result = {};
         editableFields.value.forEach(field => {
-          const required = field.required || (!dialog.row && field.requiredOnCreate);
+          const accountOrganization = props.schemaKey === 'users' && field.key === 'organizationId' && dialog.row?.role !== 'ADMIN';
+          const parent = props.schemaKey === 'organizations' && field.key === 'parentId' && !!form.type && form.type !== '公司';
+          const required = field.required || (!dialog.row && field.requiredOnCreate) || accountOrganization || parent;
           if (required) result[field.key] = [{ required: true, message: `${field.label}不能为空`, trigger: ['blur', 'change'] }];
         });
         return result;
       });
 
       const resetState = () => {
+        Object.keys(filters).forEach(key => delete filters[key]);
         Object.assign(filters, { keyword: '', projectId: '', status: '', month: '' });
         page.value = 1; selected.value = [];
       };
+      const recordParams = () => Object.fromEntries(Object.entries(filters).filter(([, value]) => value != null && value !== ''));
 
       const monthOf = row => String(row.month || row.date || row.period || row.paymentDate || row.createdAt || '').slice(0, 7);
       const loadSummarySource = async source => {
@@ -382,9 +474,11 @@
         const config = schema.value.summary;
         const responses = await Promise.all(config.sources.map(loadSummarySource));
         const groups = new Map();
+        const scope = state.data.moduleProjects?.[props.schemaKey];
         responses.forEach((records, sourceIndex) => {
           const source = config.sources[sourceIndex];
           records.forEach(row => {
+            if (scope && row.projectId && !scope.includes(row.projectId)) return;
             if (config.approvedOnly && row.status !== '已审批') return;
             if (C.runtime.paymentModules.includes(source) && row.status !== '已审批') return;
             if (config.onlyReceived && row.receiptStatus !== '已收货') return;
@@ -428,6 +522,11 @@
       const load = async () => {
         try {
           if (schema.value.summary) {
+            if (schema.value.summary.sources.some(source => !canView(source))) {
+              rows.value = [];
+              total.value = 0;
+              return;
+            }
             const all = (await loadSummary()).filter(row => {
               const keyword = (filters.keyword || '').toLowerCase();
               return (!filters.projectId || row.projectId === filters.projectId)
@@ -437,7 +536,7 @@
             total.value = all.length;
             rows.value = all.slice((page.value - 1) * size.value, page.value * size.value);
           } else {
-            const params = new URLSearchParams({ module: props.schemaKey, page: page.value, size: size.value, ...filters });
+            const params = new URLSearchParams({ module: props.schemaKey, page: page.value, size: size.value, ...recordParams() });
             const data = await api(`/api/records?${params}`);
             rows.value = data.records;
             total.value = data.total;
@@ -461,7 +560,8 @@
           const value = row?.[field.key];
           if (field.type === 'file') form[field.key] = storedAttachmentName(field);
           else if (value != null) form[field.key] = value;
-          else if (field.key === 'projectId') form[field.key] = state.user.projectId || state.data.projects[0]?.id || '';
+          else if (field.key === 'projectId') form[field.key] = projectOptions.value.find(item => item.id === state.user.projectId)?.id || projectOptions.value[0]?.id || '';
+          else if (field.type === 'moduleSelection') form[field.key] = [];
           else if (field.type === 'month') form[field.key] = serverMonth();
           else if (field.type === 'date' || ['purchaseDate', 'paymentDate', 'scoreDate', 'recordDate'].includes(field.key)) form[field.key] = serverDate();
           else if (['longitude', 'latitude', 'radius'].includes(field.key)) {
@@ -501,6 +601,7 @@
         try {
           const values = { ...form };
           editableFields.value.forEach(field => {
+            if (field.transient || field.readonly) { delete values[field.key]; return; }
             if (field.type === 'number') values[field.key] = values[field.key] == null || values[field.key] === '' ? 0 : Number(values[field.key]);
           });
           for (const field of editableFields.value.filter(item => item.type === 'file')) {
@@ -526,6 +627,15 @@
         finally { dialog.saving = false; }
       };
       const viewRecord = row => openDocument('view', props.schemaKey, row, { recordId: row.id, snapshot: schema.value.workflow ? null : row });
+      const resetAccountPassword = async row => {
+        try {
+          const { value } = await ElMessageBox.prompt('请输入至少 6 位的新密码', '重置登录密码', {
+            inputType: 'password', inputValidator: value => value?.length >= 6 || '密码至少 6 位'
+          });
+          await api(`/api/records/users/${encodeURIComponent(row.id)}`, { method: 'PUT', body: JSON.stringify({ password: value }) });
+          ElMessage.success('密码已重置');
+        } catch (error) { if (error instanceof Error) ElMessage.error(error.message); }
+      };
       const downloadFile = async row => {
         try {
           const file = await api(`/api/file?id=${encodeURIComponent(row.id)}`, { responseType: 'blob' });
@@ -575,7 +685,7 @@
       };
       const exportCsv = async () => {
         try {
-          const params = new URLSearchParams({ module: props.schemaKey, ...filters });
+          const params = new URLSearchParams({ module: props.schemaKey, ...recordParams() });
           const response = await axios.get(`/api/export?${params}`, { headers: { Authorization: `Bearer ${state.token}` }, responseType: 'blob' });
           const link = document.createElement('a');
           link.href = URL.createObjectURL(response.data);
@@ -629,29 +739,42 @@
       if (props.editorTab) initForm(props.editorTab.row);
       else watch(() => props.schemaKey, () => { resetState(); nextTick(load); }, { immediate: true });
 
-      return { state, schema, filters, page, size, total, rows, selected, dialog, form, formRef, rules, listFields, editableFields, hasStatusColumn, isAdmin, money, displayText, isStatusValue, statusType, isMoneyField, load, search, reset, openForm, onFileChange, storedAttachmentName, save, closeTab, viewRecord, downloadFile, submitRecord, deleteRecord, receive, repeatPurchase, batchDelete, exportCsv, importCsv };
+      return { state, schema, filters, page, size, total, rows, selected, dialog, form, formRef, rules, listFields, editableFields,
+        hasStatusColumn, adminForm, canEdit, canEditRow, projectOptions, moduleGroups, optionsFor, changeRelation, generatePassword,
+        isAdmin, canView, money, displayText, isStatusValue, statusType, isMoneyField, load, search, reset, openForm, onFileChange,
+        storedAttachmentName, save, closeTab, viewRecord, resetAccountPassword, downloadFile, submitRecord, deleteRecord, receive, repeatPurchase, batchDelete, exportCsv, importCsv };
     },
     template: `
       <el-card v-if="!editorTab" class="page-card ledger-page" shadow="never" v-loading="state.loading">
         <div class="page-heading"><h2>{{ schema.title }}</h2><el-popover v-if="schema.help" trigger="click" width="320" :content="schema.help"><template #reference><el-button text aria-label="业务说明"><el-icon><InfoFilled /></el-icon></el-button></template></el-popover></div>
-        <el-form inline class="filter-bar" @submit.prevent="search">
+        <el-form v-if="schema.filters" inline class="filter-bar" @submit.prevent="search">
+          <el-form-item v-for="field in schema.filters" :key="field.key" :label="field.label">
+            <el-select v-if="field.type !== 'text'" v-model="filters[field.key]" :placeholder="'全部' + field.label" clearable filterable style="width:185px">
+              <el-option v-for="option in optionsFor(field, filters, false)" :key="option.value" :label="option.label" :value="option.value" />
+            </el-select>
+            <el-input v-else v-model="filters[field.key]" :placeholder="'请输入' + field.label" clearable style="width:185px" />
+          </el-form-item>
+          <el-form-item><el-button native-type="submit" type="primary"><el-icon><Search /></el-icon>搜索</el-button><el-button @click="reset">重置</el-button></el-form-item>
+        </el-form>
+        <el-form v-else inline class="filter-bar" @submit.prevent="search">
           <el-form-item label="关联信息"><el-input v-model="filters.keyword" placeholder="请输入名称/编号/关键字" clearable @keyup.enter="search" style="width:200px" /></el-form-item>
-          <el-form-item v-if="isAdmin()" label="所属项目"><el-select v-model="filters.projectId" placeholder="全部项目" clearable style="width:190px"><el-option v-for="project in state.data.projects" :key="project.id" :value="project.id" :label="project.name" /></el-select></el-form-item>
+          <el-form-item v-if="isAdmin() || projectOptions.length > 1" label="所属项目"><el-select v-model="filters.projectId" placeholder="全部项目" clearable style="width:190px"><el-option v-for="project in projectOptions" :key="project.id" :value="project.id" :label="project.name" /></el-select></el-form-item>
           <el-form-item v-if="!schema.summary" label="状态"><el-select v-model="filters.status" placeholder="全部状态" clearable style="width:150px"><el-option v-for="item in ['草稿','待审批','已审批','已驳回','启用','停用','已确认','在建']" :key="item" :value="item" :label="item" /></el-select></el-form-item>
           <el-form-item label="所属月份"><el-date-picker v-model="filters.month" type="month" value-format="YYYY-MM" placeholder="选择月份" style="width:150px" /></el-form-item>
           <el-form-item><el-button type="primary" @click="search">搜索</el-button><el-button @click="reset">重置</el-button></el-form-item>
         </el-form>
         <div class="table-toolbar">
-          <el-button v-if="!schema.readonly && !schema.summary" type="primary" @click="openForm(null)"><el-icon><Plus /></el-icon>新增</el-button>
-          <el-button v-if="isAdmin() && !schema.readonly && !schema.summary" type="danger" plain @click="batchDelete">删除</el-button>
+          <el-button v-if="canEdit && !schema.editOnly" type="primary" @click="openForm(null)"><el-icon><Plus /></el-icon>新增</el-button>
+          <el-button v-if="isAdmin() && canEdit && !schema.editOnly" type="danger" plain @click="batchDelete">删除</el-button>
           <el-button @click="exportCsv">导出 CSV</el-button>
           <el-button v-if="schema.importable && !schema.summary" @click="importCsv">导入 CSV</el-button>
           <span class="toolbar-note">{{ schema.summary ? '数据由业务明细自动汇总，不可直接修改' : \`已选择 \${selected.length} 条\` }}</span>
         </div>
         <el-table :data="rows" row-key="id" class="enterprise-table workspace-table" border @selection-change="selected = $event">
-          <el-table-column type="selection" width="42" />
+          <el-table-column v-if="isAdmin() && canEdit && !schema.editOnly" type="selection" width="42" :selectable="canEditRow" />
           <el-table-column type="index" label="序号" width="70" :index="index => (page - 1) * size + index + 1" />
-          <el-table-column v-for="field in listFields" :key="field.key" :prop="field.key" :label="field.label" min-width="150" show-overflow-tooltip>
+          <el-table-column v-if="['organizations', 'projects', 'users'].includes(schema.key)" prop="id" label="编号" min-width="95" show-overflow-tooltip />
+          <el-table-column v-for="field in listFields" :key="field.key" :prop="field.key" :label="field.label" :min-width="adminForm ? 128 : 150" show-overflow-tooltip>
             <template #default="{ row }"><el-tag v-if="isStatusValue(row[field.key]) && ['status','receiptStatus','employmentStatus','qualification'].includes(field.key)" :type="statusType(row[field.key])" size="small">{{ displayText(row, field) }}</el-tag><span v-else :class="{ money: isMoneyField(field) }">{{ displayText(row, field) }}</span></template>
           </el-table-column>
           <el-table-column v-if="hasStatusColumn" prop="status" label="审批状态" width="105"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status || '草稿' }}</el-tag></template></el-table-column>
@@ -659,14 +782,16 @@
             <template #default="{ row }">
               <el-button link type="primary" @click="viewRecord(row)">查看</el-button>
               <el-button v-if="schema.key === 'purchases' && row.status === '已审批' && row.receiptStatus !== '已收货'" link type="success" @click="receive(row)">收货</el-button>
-              <el-button v-if="!schema.readonly && !schema.summary && !['已审批','待审批','已签订'].includes(row.status)" link type="primary" @click="openForm(row)">编辑</el-button>
+              <el-button v-if="canEditRow(row)" link type="primary" @click="openForm(row)">编辑</el-button>
+              <el-button v-if="schema.key === 'users'" link type="primary" @click="resetAccountPassword(row)">重置密码</el-button>
               <el-button v-if="schema.workflow && ['草稿','已驳回',undefined,''].includes(row.status)" link type="warning" @click="submitRecord(row)">提交</el-button>
               <el-button v-if="schema.key === 'purchases'" link type="primary" @click="repeatPurchase(row)">复购</el-button>
               <el-button v-if="schema.key === 'library' && row.fileName" link type="success" @click="downloadFile(row)">下载</el-button>
-              <el-button v-if="isAdmin() && !schema.readonly && !schema.summary && !['已审批','待审批','已签订'].includes(row.status)" link type="danger" @click="deleteRecord(row)">删除</el-button>
+              <el-button v-if="isAdmin() && canEditRow(row) && !schema.editOnly && !(schema.key === 'users' && row.role === 'ADMIN')" link type="danger" @click="deleteRecord(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
+        <el-alert v-if="schema.summary && schema.summary.sources.some(source => !canView(source))" title="查看此汇总需要源台账的访问权限" type="info" :closable="false" />
         <el-pagination class="table-pagination" v-model:current-page="page" v-model:page-size="size" :total="total" :page-sizes="[10,20,50,100]" layout="prev,pager,next,jumper,sizes,total" @current-change="load" @size-change="search" />
       </el-card>
       <article v-else class="workspace-document">
@@ -680,17 +805,24 @@
             <div class="enterprise-form-grid">
               <div v-for="field in editableFields" :key="field.key" :class="{ 'full-field': field.full || ['textarea', 'file'].includes(field.type) }">
                 <el-form-item :label="field.label" :prop="field.key">
-                  <el-select v-if="['select','project','supplier','employee','account','purchase'].includes(field.type)" v-model="form[field.key]" :disabled="field.type === 'project' && !isAdmin()" clearable filterable style="width:100%">
-                    <el-option v-if="field.type === 'project'" value="" label="请选择所属项目" />
-                    <template v-if="field.type === 'project'"><el-option v-for="project in state.data.projects" :key="project.id" :value="project.id" :label="project.name" /></template>
-                    <template v-else-if="['supplier','employee','account','purchase'].includes(field.type)">
-                      <el-option v-for="row in (state.data[{supplier:'suppliers',employee:'employees',account:'accounts',purchase:'purchases'}[field.type]] || [])" :key="row.id" :value="row.id" :label="field.type === 'purchase' ? \`\${row.orderNo}｜\${row.materialName}\` : field.type === 'account' ? \`\${row.accountName}｜余额 \${money(row.balance)}\` : row.name" />
-                    </template>
-                    <template v-else><el-option v-for="option in field.options" :key="typeof option === 'object' ? option.value : option" :value="typeof option === 'object' ? option.value : option" :label="typeof option === 'object' ? option.label : option" /></template>
+                  <el-input v-if="field.readonly" :model-value="displayText(dialog.row, field)" readonly />
+                  <el-checkbox-group v-else-if="field.type === 'moduleSelection'" v-model="form[field.key]" class="module-permissions">
+                    <fieldset v-for="(group, index) in moduleGroups" :key="index" class="module-permission-group">
+                      <legend>{{ group.title === '其他模块' && group.items.length === 1 ? group.items[0].title : group.title }}</legend>
+                      <el-checkbox v-for="option in group.items" :key="option.key" :value="option.key">{{ option.title }}</el-checkbox>
+                    </fieldset>
+                  </el-checkbox-group>
+                  <el-select v-else-if="['select','project','supplier','employee','account','purchase','organization','role','userAccount'].includes(field.type)" v-model="form[field.key]"
+                    :disabled="(field.type === 'project' && !isAdmin() && projectOptions.length <= 1) || (schema.key === 'organizations' && ((field.key === 'type' && !!dialog.row?.id) || (field.key === 'parentId' && form.type === '公司')))"
+                    clearable filterable style="width:100%" @change="changeRelation(field)">
+                    <el-option v-for="option in optionsFor(field, form, true)" :key="option.value" :value="option.value" :label="option.label" />
                   </el-select>
                   <el-input-number v-else-if="field.type === 'number'" v-model="form[field.key]" :min="field.min" :max="field.max" :precision="field.money ? 2 : undefined" :controls="false" style="width:100%" />
                   <el-input v-else-if="field.type === 'textarea'" v-model="form[field.key]" type="textarea" :rows="3" />
-                  <el-input v-else-if="field.type === 'password'" v-model="form[field.key]" type="password" :placeholder="field.placeholder || '请输入密码'" show-password />
+                  <div v-else-if="field.type === 'password'" class="password-entry">
+                    <el-input v-model="form[field.key]" type="password" :placeholder="field.placeholder || '请输入密码'" autocomplete="new-password" show-password />
+                    <el-button v-if="schema.key === 'users'" @click="generatePassword">生成随机密码</el-button>
+                  </div>
                   <el-date-picker v-else-if="field.type === 'date'" v-model="form[field.key]" type="date" value-format="YYYY-MM-DD" style="width:100%" />
                   <el-date-picker v-else-if="field.type === 'month'" v-model="form[field.key]" type="month" value-format="YYYY-MM" style="width:100%" />
                   <el-date-picker v-else-if="field.type === 'datetime-local'" v-model="form[field.key]" type="datetime" value-format="YYYY-MM-DD HH:mm:00" style="width:100%" />
@@ -871,18 +1003,17 @@
     setup(props) {
       const currentYear = () => String(new Date().getFullYear());
       const filters = reactive({ year: currentYear(), branch: '', projectId: '', mode: '' });
-      const branches = ref([]);
+      const branches = computed(() => (state.data.organizations || []).filter(row => row.type === '分公司'));
       const data = ref({});
       const title = computed(() => ({ company: '公司看板', branch: '分公司看板', project: '项目看板' }[props.scope]));
-      const loadBranches = async () => {
-        const response = await api('/api/records?module=organizations&page=1&size=200');
-        branches.value = response.records.filter(row => row.type === '分公司');
-      };
+      const projects = computed(() => {
+        const scope = state.data.moduleProjects?.[`${props.scope}Dashboard`];
+        return (state.data.projects || []).filter(project => !scope || scope.includes(project.id));
+      });
       const load = async () => {
         try {
-          if (props.scope === 'project' && !filters.projectId && state.user.projectId) filters.projectId = state.user.projectId;
-          if (props.scope === 'project' && !filters.projectId && isAdmin()) filters.projectId = state.data.projects[0]?.id || '';
-          const params = new URLSearchParams({ ...filters });
+          if (props.scope === 'project' && !filters.projectId) filters.projectId = projects.value[0]?.id || '';
+          const params = new URLSearchParams({ ...filters, scope: props.scope });
           data.value = await api(`/api/dashboard?${params}`);
         } catch (error) { ElMessage.error(error.message); }
       };
@@ -927,23 +1058,19 @@
       const reset = () => {
         filters.year = currentYear();
         filters.branch = '';
-        filters.projectId = props.scope === 'project' ? (state.user.projectId || state.data.projects[0]?.id || '') : '';
+        filters.projectId = props.scope === 'project' ? (projects.value[0]?.id || '') : '';
         filters.mode = '';
         load();
       };
-      watch(() => props.scope, async () => {
-        await loadBranches();
-        filters.branch = ''; filters.projectId = props.scope === 'project' ? (state.user.projectId || state.data.projects[0]?.id || '') : '';
-        load();
-      }, { immediate: true });
-      return { state, filters, branches, data, title, heroValue, trendOption, pieOption, feeOption, rankOption, money, isAdmin, load, reset, num };
+      watch(() => props.scope, reset, { immediate: true });
+      return { state, filters, branches, projects, data, title, heroValue, trendOption, pieOption, feeOption, rankOption, money, load, reset, num };
     },
     template: `
       <el-card class="page-card dashboard-page" shadow="never" v-loading="state.loading">
         <div class="page-heading"><h2>{{ title }}</h2></div>
         <el-form inline class="dashboard-filter" @submit.prevent="load">
           <el-form-item label="分公司"><el-select v-model="filters.branch" placeholder="请选择" clearable style="width:170px"><el-option v-for="branch in branches" :key="branch.id" :value="branch.name" :label="branch.name" /></el-select></el-form-item>
-          <el-form-item label="项目"><el-select v-model="filters.projectId" placeholder="请选择" clearable filterable style="width:210px"><el-option v-for="project in state.data.projects" :key="project.id" :value="project.id" :label="project.name" /></el-select></el-form-item>
+          <el-form-item label="项目"><el-select v-model="filters.projectId" placeholder="请选择" clearable filterable style="width:210px"><el-option v-for="project in projects" :key="project.id" :value="project.id" :label="project.name" /></el-select></el-form-item>
           <el-form-item label="模式"><el-select v-model="filters.mode" placeholder="请选择模式" clearable style="width:130px"><el-option value="新模式" label="新模式" /><el-option value="老模式" label="老模式" /></el-select></el-form-item>
           <el-form-item label="年度"><el-date-picker v-model="filters.year" type="year" value-format="YYYY" placeholder="选择年度" style="width:125px" /></el-form-item>
           <el-form-item><el-button @click="reset">重置</el-button><el-button type="primary" @click="load">搜索</el-button></el-form-item>
@@ -1038,12 +1165,12 @@
       return {
         state, login, loginFormRef, submitLogin, reloadCaptcha, filteredMenus, currentTab, editorTabs, pageMeta, pageContent,
         dashboardScopes, passwordForm, passwordRef, changePassword, openPasswordDialog, logout, forgot,
-        openPage, closeTab, closeOtherTabs, iconComponent, serverDate, isAdmin, projectName, num
+        openPage, closeTab, closeOtherTabs, iconComponent, serverDate, isAdmin, relationName, num
       };
     },
     template: `
       <section v-if="!state.user" class="login-page">
-        <h1 class="login-brand">中建三局三公司后勤物业管理系统</h1>
+        <h1 class="login-brand">项目后勤物业管理系统</h1>
         <el-card class="login-card" shadow="never">
           <template #header><h2>账号登录</h2></template>
           <el-form ref="loginFormRef" :model="login" @submit.prevent="submitLogin">
@@ -1076,7 +1203,7 @@
               <button class="user-chip" type="button"><el-icon><User /></el-icon><span>{{ state.user.name }}</span><small>@{{ state.user.username }}</small><el-icon><ArrowDown /></el-icon></button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <div class="dropdown-user"><strong>{{ state.user.name }}</strong><span>{{ isAdmin() ? '管理员' : '普通用户' }} · {{ state.user.projectId ? projectName(state.user.projectId) : '全部项目' }}</span></div>
+                  <div class="dropdown-user"><strong>{{ state.user.name }}</strong><span>{{ state.user.organizationId ? relationName('organization', state.user.organizationId) : '系统管理员' }}</span></div>
                   <el-dropdown-item @click="openPasswordDialog">修改密码</el-dropdown-item>
                   <el-dropdown-item divided @click="logout">退出登录</el-dropdown-item>
                 </el-dropdown-menu>

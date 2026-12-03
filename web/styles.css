@@ -177,6 +177,11 @@ button:focus-visible, .el-button:focus-visible { outline: 2px solid var(--primar
 .enterprise-form .el-input__wrapper, .enterprise-form .el-select__wrapper { min-height: var(--control); }
 .enterprise-form .el-select, .enterprise-form .el-date-editor { width: 100%; }
 .enterprise-form .el-textarea__inner { min-height: 84px !important; }
+.password-entry { width: 100%; display: flex; gap: 8px; align-items: center; }
+.module-permissions { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); width: 100%; }
+.module-permission-group { min-width: 0; margin: 0; padding: 5px 13px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.module-permission-group legend { color: var(--ink); padding: 0 5px; font-weight: 600; }
+.module-permission-group .el-checkbox { display: flex; margin-right: 0; }
 .file-field { display: grid; gap: 5px; width: 100%; }
 .file-field input { max-width: 100%; }
 .file-help, .file-current { color: var(--muted); font-size: 12px; }
