@@ -1,80 +1,51 @@
 # 工地后勤物业管理系统
 
-Property management system for the logistics sector of the construction site.
+系统覆盖项目、人员、采购收货、资金、合同、审批和经营看板。前端使用 Vue 3、Element Plus 和 ECharts，后端使用 Java 17、内嵌 HTTP 服务和 MySQL 8。Maven Wrapper 用于构建，Flyway 用于数据库迁移。
 
-面向工地项目后勤物业的全周期管理系统。前端已升级为 Vue 3 企业级单页应用，包含 66 个业务模块、公司/分公司/项目三级看板、角色权限和审批流程；数据层使用 MySQL 8。
+## 工程结构
 
-## 技术栈
-
-- 前端：Vue 3、Element Plus、ECharts、Axios、Vue Router
-- 后端：Java 17+，内嵌 HTTP 服务
-- 构建：Maven 3.9.9（项目内置 Maven Wrapper）
-- 数据库：MySQL 8.0.34、MySQL Connector/J
-- 连接池：HikariCP
-- 结构迁移：Flyway
-- JSON：Jackson
-- 测试：JUnit 5
-- 打包：Maven Shade 单一可执行 JAR
-
-前端运行库已本地托管在 `web/vendor`，不依赖外网 CDN。如需重建依赖，进入 `web` 后执行 `npm install`；日常运行可直接使用已提交的 `vendor` 文件。
-
-## 1. 配置 MySQL
-
-编辑 `config/application.properties`：
-
-```properties
-db.url=jdbc:mysql://localhost:3306/wuye?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
-db.username=root
-db.password=你的本机MySQL密码
-db.pool.maximumSize=10
+```text
+src/main/java/com/cscec/wuye/
+  App.java          应用入口，组装依赖并管理服务生命周期
+  controller/       HTTP 路由、参数解析、会话、状态码和静态资源
+  service/          台账操作、数据权限、审批编排、财务规则和初始化
+  dao/              JDBC 查询、事务、记录持久化和流程数据读写
+  config/           应用配置
+  util/             JSON 及值转换
+src/main/resources/db/migration/  Flyway 迁移脚本
+src/test/java/                    JUnit 测试
+web/                              Vue 页面、模块配置和本地前端依赖
+config/                           外部数据库配置样例
 ```
 
-应用会尝试自动创建 `wuye` 数据库，字符集为 `utf8mb4`。也可以手动创建：
+请求沿 `Controller → Service → DAO` 处理。控制层将请求参数转换为明确的查询对象，并将结果映射为 HTTP 响应。业务层校验项目范围、业务状态及金额，持久层负责 SQL 和事务。台账通过通用 API 处理，各模块特有字段仍保存在 MySQL JSON 列中。
 
-```sql
-CREATE DATABASE IF NOT EXISTS wuye CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+## 配置和启动
+
+构建需要 JDK 17 或更高版本和 MySQL 8。将 `config/application.properties.example` 复制为 `config/application.properties`，填入数据库地址和凭据。也可设置 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` 和 `DB_POOL_MAXIMUM_SIZE` 环境变量。部署时使用仅具有目标库所需权限的数据库账号。
+
+- **首次创建正式库**时，通过 `APP_BOOTSTRAP_ADMIN_PASSWORD` 提供至少 12 位的管理员密码。初始化会创建 `manager` 和系统角色，停用迁移留下的示例账号。初始化完成后即可从应用环境中移除该变量。
+- **本地演示**可使用独立数据库并设置 `APP_INITIALIZE_DEMO=true`，再使用 `manager` 或 `user` 登录，演示密码为 `123456`。
+
+在项目根目录执行以下命令。首次构建需要下载 Maven 和依赖。
+
+```powershell
+.\mvnw.cmd verify
+java -jar target/wuye-management.jar 8080
 ```
 
-生产环境建议使用仅授权 `wuye` 数据库的独立账号，不要提交真实密码。也可通过 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD`、`DB_POOL_MAXIMUM_SIZE` 环境变量覆盖配置。
+浏览器打开 `http://localhost:8080`。健康检查在 `/api/health`。Windows 也可使用 `start.bat` 构建并运行，或用 `run.bat` 运行已有 JAR。发布目录需要同时包含 JAR 和 `web/`，前端依赖已预置在 `web/vendor/`。配置和附件路径相对于程序的工作目录。
 
-## 2. 构建与启动
+## 已有数据与升级
 
-- 双击 `start.bat`：自动执行 Maven 构建并启动。
-- 双击 `run.bat`：直接运行已经构建的 JAR。
-- 命令行构建：`mvnw.cmd clean package`
-- 命令行运行：`java -jar target/wuye-management.jar 8080`
-- 浏览器访问：`http://localhost:8080`
+- Flyway 在启动时应用版本化迁移。审批实例支持为同一业务单据保留多次提交记录，单据详情默认显示当前一轮，审批历史可以打开指定轮次。
+- 已有业务库沿用现有记录和账号。首次初始化且业务库仅含原有迁移样例时，程序优先导入本地 `data/wuye-data.bin`，按模块和原记录 ID 合并数据，保留原文件。初始化标记随数据一起提交。
+- 新密码使用带随机盐的 PBKDF2 存储。已有 SHA-256 密码哈希会在账号成功登录后升级。
+- 业务记录在 MySQL 保存，附件文件位于 `data/uploads/`。升级前应备份两处，并在备份恢复出的数据库上验证迁移后再切换正式服务。
+- 当前运行方式以单应用实例为准。会话和业务数据快照在进程内维护，同一个数据库应由一个应用实例写入。
 
-首次使用 Wrapper 时会下载 Maven 和依赖，需要网络；之后使用本机 Maven 缓存。
+## 业务入口
 
-演示账号：管理员 `manager / 123456`，普通用户 `user / 123456`。普通用户归属绍兴民生医药项目，验证码不区分大小写。
-
-## 3. 数据迁移与存储
-
-- Flyway 自动执行 `src/main/resources/db/migration/` 中的 SQL，业务数据保存在 `wuye_business_record` 表。
-- 模块、记录 ID、项目、状态、单号、业务月份和时间采用关系字段及索引，各模块差异化字段保存在 MySQL JSON 列。
-- 每次业务保存通过事务增量同步新增、修改和删除；失败时回滚事务并重新加载数据库快照。
-- 如果 MySQL 是空库且存在旧版 `data/wuye-data.bin`，首次启动会自动迁移并写入 `wuye_migration_log`。**原文件会保留作为备份，迁移后以 MySQL 为准。**
-- 如果空库且没有旧版文件，则自动写入演示数据。
-- 附件仍保存在 `data/uploads/`，附件元数据及业务关联保存在 MySQL。
-
-健康检查：`http://localhost:8080/api/health`，可查看 MySQL 版本、业务记录数和连接池状态。
-
-## 4. 业务规则
-
-- 管理员可管理全部项目、审批和系统配置；普通用户可维护所属项目业务、提交审批，并只能审批分配给自己的节点任务。
-- 采购须逐级审批后收货；物资付款必须关联已收货订单并校验订单余额和月度支付上限。
-- 付款完成后联动订单累计付款与共管账户余额；各汇总页和数据看板由业务明细自动计算。
-- 列表支持 CSV 导出，标记“导入 Excel”的模块支持 CSV 批量导入。
-
-## 5. 数据库审批流
-
-- `wuye_wf_definition` 保存流程定义，`wuye_wf_node` 保存节点顺序、岗位/角色/用户鉴权规则和时限。
-- `wuye_wf_instance` 保存流程实例，`wuye_wf_task` 保存节点候选人、接收时间、实际审批人、审批时间和意见，`wuye_wf_action` 保存完整操作日志。
-- 采购流程为“发起→项目后勤管理员审批→项目书记审批→供货商知会”；全部付款模块为“发起→项目书记初审→项目经理复核→分公司后勤负责人终审→公司物业专班审批”。
-- 提交、审批、驳回和业务状态变更在同一 MySQL 事务中完成；付款最终通过后才执行账户与订单联动。
-- 采购及付款详情支持节点审批记录、状态流程图和打印；系统管理中的流程图直接读取数据库定义。
-- `/api/workflow-definitions` 查询流程配置，`/api/workflow-detail` 查询实例任务和审批记录。
-
-> 迁移前建议备份旧版 `data` 目录及 MySQL 数据库。不要在系统运行时手工修改业务 JSON，除非清楚字段关联规则。
->>>>>>> 5f9295a (feat: 工地后勤物业管理系统初始版本)
+- 普通用户按所属项目访问业务数据，并在分配到审批任务时进行处理。管理员可以管理所有项目和系统配置。
+- 采购通过审批后收货。物资付款必须关联已收货订单，并通过余额和月度限额校验；最终审批通过后联动累计付款和共管账户。
+- 台账支持 CSV 导出，启用了导入的模块支持 CSV 批量录入。经营看板接收年度、分公司、项目、运营模式等筛选条件。

@@ -1,4 +1,4 @@
-package com.cscec.wuye;
+package com.cscec.wuye.util;
 
 import java.util.ArrayList;
 import java.util.Collection;

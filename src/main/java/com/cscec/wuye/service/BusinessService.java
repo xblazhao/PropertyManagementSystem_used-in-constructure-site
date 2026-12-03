@@ -1,10 +1,15 @@
-package com.cscec.wuye;
+package com.cscec.wuye.service;
+
+import com.cscec.wuye.config.AppConfig;
+import com.cscec.wuye.dao.BusinessRecordDao;
+import com.cscec.wuye.dao.WorkflowDao;
+import com.cscec.wuye.dao.WorkflowDao.ApprovalTask;
+import com.cscec.wuye.dao.WorkflowDao.Node;
 
 import java.io.IOException;
-import java.io.ObjectInputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -19,15 +24,19 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** Thread-safe application store with MySQL transactions and legacy data migration. */
-public final class Store {
+import static com.cscec.wuye.util.RecordValues.now;
+import static com.cscec.wuye.util.RecordValues.number;
+import static com.cscec.wuye.util.RecordValues.str;
+
+/** Business operations and transaction boundaries for property records. */
+public final class BusinessService {
     public static final Set<String> SYSTEM_MODULES = Set.of("users", "roles", "positions", "permissionLibrary",
             "permissionSettings", "workflowDefinitions", "workflowNodes", "dictionaries", "logs", "ciStrategies",
-            "securityTargets", "assessmentTemplates", "materialPrices", "organizations");
+            "securityTargets", "assessmentTemplates", "materialPrices", "organizations", "workflowApprovals");
     public static final Set<String> READONLY_MODULES = Set.of("operationSummary", "purchaseSummary", "receiptSummary",
             "paymentSummary", "canteenSummary", "supermarketSummary", "subcontractSummary", "ciSummary", "securitySummary",
             "attendanceStats", "permissionLibrary", "permissionSettings", "workflowDefinitions", "workflowNodes", "logs",
-            "roles", "redBlackList");
+            "roles", "redBlackList", "workflowApprovals");
     public static final Set<String> WORKFLOW_MODULES = Set.of("plans", "purchases", "materialPayments", "salaryPayments",
             "utilityPayments", "wastePayments", "miscPayments", "bonusRequests", "cashierPayments", "attendanceCorrections",
             "leaves", "qualityChecks", "propertyAssessments", "ciAssessments", "securityAssessments", "unitAssessments",
@@ -45,53 +54,36 @@ public final class Store {
             "ciContracts", "securityContracts", "responsibilities", "library", "qualityChecks", "operationSummary", "purchaseSummary",
             "receiptSummary", "paymentSummary", "canteenSummary", "supermarketSummary", "subcontractSummary", "ciSummary",
             "securitySummary", "redBlackList");
-    private final Path dataFile;
+    private static final Set<String> METADATA_FIELDS = Set.of("_module", "id", "createdAt", "updatedAt",
+            "createdBy", "createdName", "billNo", "passwordHash", "filePath", "fileSize", "photoPath", "photoSize");
+    private static final Set<String> WORKFLOW_FIELDS = Set.of("status", "approvalStatus", "currentNode",
+            "workflowInstanceId", "submittedAt", "approvedAt", "approver", "approverName", "currentApprover",
+            "approvalComment", "paidAt", "orderNo", "receiptNo");
+    private static final Set<String> PURCHASE_RECEIPT_FIELDS = Set.of("receiptStatus", "receivedAt", "receiverName",
+            "receiptRemark", "actualQuantity", "actualPrice", "actualAmount", "paidAmount");
     private final Path uploadDir;
-    private final Database database;
+    private final BusinessRecordDao database;
     private final WorkflowService workflow;
     private Map<String, List<Map<String, Object>>> tables;
 
-    public Store(Path directory) throws IOException {
-        Files.createDirectories(directory);
-        dataFile = directory.resolve("wuye-data.bin");
-        uploadDir = directory.resolve("uploads");
+    public BusinessService(Path directory, AppConfig config, BusinessRecordDao database) throws IOException {
+        uploadDir = directory.toAbsolutePath().normalize().resolve("uploads");
         Files.createDirectories(uploadDir);
-        database = new Database(new AppConfig());
-        workflow = new WorkflowService(database);
-        loadOrSeed();
+        this.database = database;
+        workflow = new WorkflowService(new WorkflowDao(database));
+        tables = DataInitializer.load(database, config, directory);
         workflow.initialize(this);
     }
 
-    @SuppressWarnings("unchecked")
-    private void loadOrSeed() throws IOException {
-        tables = database.load();
-        if (!database.isEmpty()) return;
-        if (Files.exists(dataFile)) {
-            try (ObjectInputStream input = new ObjectInputStream(Files.newInputStream(dataFile))) {
-                tables = (Map<String, List<Map<String, Object>>>) input.readObject();
-                persist();
-                int count = tables.values().stream().mapToInt(List::size).sum();
-                database.recordMigration(dataFile.toAbsolutePath().toString(), count);
-                return;
-            } catch (ClassNotFoundException e) {
-                throw new IOException("旧版数据文件读取失败，请备份 data/wuye-data.bin 后重试", e);
+    List<Map<String, Object>> table(String module) {
+        checkModule(module);
+        if (tables == null) {
+            try {
+                tables = database.load();
+            } catch (IOException e) {
+                throw new UncheckedIOException("业务数据暂不可用", e);
             }
         }
-        tables = new LinkedHashMap<>();
-        SeedData.seed(this);
-        persist();
-    }
-
-    public synchronized void seed(String module, Map<String, Object> values) {
-        Map<String, Object> row = new LinkedHashMap<>(values);
-        row.putIfAbsent("id", UUID.randomUUID().toString().substring(0, 8));
-        row.putIfAbsent("createdAt", now());
-        row.putIfAbsent("status", "草稿");
-        table(module).add(row);
-    }
-
-    public synchronized List<Map<String, Object>> table(String module) {
-        checkModule(module);
         return tables.computeIfAbsent(module, key -> new ArrayList<>());
     }
 
@@ -100,63 +92,68 @@ public final class Store {
                 .orElseThrow(() -> new NoSuchElementException("记录不存在或已被删除"));
     }
 
-    public synchronized Map<String, Object> find(String module, String id) {
+    Map<String, Object> find(String module, String id) {
         return sanitize(mutable(module, id), module);
     }
 
-    public synchronized Map<String, Object> login(String username, String password) {
-        String hash = hashPassword(password);
-        return table("users").stream().filter(row -> (username.equals(str(row.get("username")))
-                        || username.equals(str(row.get("phone")))) && hash.equals(str(row.get("passwordHash")))
-                        && !"停用".equals(str(row.get("status"))))
-                .findFirst().map(this::publicUser).orElseThrow(() -> new SecurityException("用户名或密码错误，或账户已停用"));
+    public synchronized Map<String, Object> login(String username, String password) throws IOException {
+        if (username.isBlank()) throw new SecurityException("用户名或密码错误，或账户已停用");
+        Map<String, Object> account = table("users").stream().filter(row -> isEnabledUser(row)
+                        && (username.equals(str(row.get("username"))) || username.equals(str(row.get("phone"))))
+                        && PasswordHasher.matches(password, str(row.get("passwordHash"))))
+                .findFirst().orElseThrow(() -> new SecurityException("用户名或密码错误，或账户已停用"));
+        if (PasswordHasher.isLegacy(str(account.get("passwordHash")))) {
+            account.put("passwordHash", PasswordHasher.hash(password));
+            account.put("updatedAt", now());
+            persist();
+        }
+        return sanitize(account, "users");
     }
 
     public synchronized Map<String, Object> user(String username) {
-        return table("users").stream().filter(row -> username.equals(str(row.get("username")))).findFirst()
-                .map(this::publicUser).orElseThrow(() -> new SecurityException("账户不存在"));
+        return table("users").stream().filter(row -> isEnabledUser(row) && username.equals(str(row.get("username"))))
+                .findFirst().map(row -> sanitize(row, "users"))
+                .orElseThrow(() -> new SecurityException("账户不存在或已停用，请重新登录"));
     }
 
     public synchronized void changePassword(Map<String, Object> user, String oldPassword, String newPassword) throws IOException {
         Map<String, Object> row = mutable("users", str(user.get("id")));
-        if (!hashPassword(oldPassword).equals(str(row.get("passwordHash")))) throw new IllegalArgumentException("当前密码不正确");
+        if (!PasswordHasher.matches(oldPassword, str(row.get("passwordHash")))) throw new IllegalArgumentException("当前密码不正确");
         if (newPassword == null || newPassword.length() < 6) throw new IllegalArgumentException("新密码至少 6 位");
-        if (hashPassword(newPassword).equals(str(row.get("passwordHash")))) throw new IllegalArgumentException("新密码不能与当前密码相同");
-        row.put("passwordHash", hashPassword(newPassword));
+        if (newPassword.equals(oldPassword)) throw new IllegalArgumentException("新密码不能与当前密码相同");
+        row.put("passwordHash", PasswordHasher.hash(newPassword));
         row.put("updatedAt", now());
         log("users", row, user, "修改密码", "用户自助修改登录密码");
         persist();
     }
 
-    private Map<String, Object> publicUser(Map<String, Object> user) {
-        Map<String, Object> result = sanitize(user, "users");
-        result.remove("password");
-        return result;
+    private static boolean isEnabledUser(Map<String, Object> user) {
+        return !"停用".equals(str(user.get("status")))
+                && (isAdmin(user) || ("USER".equals(str(user.get("role"))) && !str(user.get("projectId")).isEmpty()));
     }
 
     public synchronized Map<String, Object> bootstrap(Map<String, Object> user) throws IOException {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("user", user);
-        result.put("projects", list("organizations", user, Map.of()).stream().filter(row -> "项目".equals(str(row.get("type")))).toList());
-        result.put("suppliers", list("materialSuppliers", user, Map.of()));
-        result.put("employees", list("employees", user, Map.of()).stream().filter(row -> !"离职".equals(str(row.get("employmentStatus")))).toList());
-        result.put("accounts", list("accounts", user, Map.of()));
-        result.put("purchases", list("purchases", user, Map.of()));
+        result.put("projects", list("organizations", user, RecordFilter.NONE).stream().filter(row -> "项目".equals(str(row.get("type")))).toList());
+        result.put("suppliers", list("materialSuppliers", user, RecordFilter.NONE));
+        result.put("employees", list("employees", user, RecordFilter.NONE).stream().filter(row -> !"离职".equals(str(row.get("employmentStatus")))).toList());
+        result.put("accounts", list("accounts", user, RecordFilter.NONE));
+        result.put("purchases", list("purchases", user, RecordFilter.NONE));
         result.put("unread", todos(user, "todo").size());
         result.put("serverTime", now());
         return result;
     }
 
-    public synchronized List<Map<String, Object>> list(String module, Map<String, Object> user, Map<String, String> filters) {
+    public synchronized List<Map<String, Object>> list(String module, Map<String, Object> user, RecordFilter filter) {
         checkAccess(module, user, false);
-        String keyword = filters.getOrDefault("keyword", "").trim().toLowerCase(Locale.ROOT);
-        String projectId = filters.getOrDefault("projectId", "");
-        String status = filters.getOrDefault("status", "");
-        String month = filters.getOrDefault("month", "");
+        String keyword = str(filter.keyword()).trim().toLowerCase(Locale.ROOT);
+        String projectId = str(filter.projectId());
+        String status = str(filter.status());
+        String month = str(filter.month());
         String ownProject = isAdmin(user) ? "" : str(user.get("projectId"));
         return table(module).stream()
-                .filter(row -> ownProject.isEmpty() || ownProject.equals(str(row.get("projectId")))
-                        || str(row.get("projectId")).isEmpty() || Set.of("users", "roles").contains(module))
+                .filter(row -> isInProjectScope(module, row, ownProject))
                 .filter(row -> projectId.isEmpty() || projectId.equals(str(row.get("projectId"))))
                 .filter(row -> status.isEmpty() || status.equals(str(row.get("status"))))
                 .filter(row -> month.isEmpty() || BusinessRules.month(row).startsWith(month))
@@ -167,6 +164,15 @@ public final class Store {
                 .map(row -> sanitize(row, module)).collect(Collectors.toCollection(ArrayList::new));
     }
 
+    private static boolean isInProjectScope(String module, Map<String, Object> row, String ownProject) {
+        if (ownProject.isEmpty()) return true;
+        if ("organizations".equals(module) && "项目".equals(str(row.get("type")))) {
+            return ownProject.equals(str(row.get("id")));
+        }
+        String recordProject = str(row.get("projectId"));
+        return recordProject.isEmpty() || ownProject.equals(recordProject);
+    }
+
     private Map<String, Object> sanitize(Map<String, Object> row, String module) {
         Map<String, Object> result = new LinkedHashMap<>(row);
         result.remove("passwordHash");
@@ -174,14 +180,14 @@ public final class Store {
         result.remove("fileContent");
         result.remove("photoPath");
         result.remove("photoContent");
-        if ("users".equals(module)) result.remove("password");
+        result.remove("password");
         return result;
     }
 
     public synchronized Map<String, Object> create(String module, Map<String, Object> values, Map<String, Object> user) throws IOException {
         checkAccess(module, user, true);
-        Map<String, Object> row = new LinkedHashMap<>(values);
-        row.put("id", UUID.randomUUID().toString().substring(0, 8));
+        Map<String, Object> row = editableFields(module, values);
+        row.put("id", UUID.randomUUID().toString());
         row.put("createdAt", now());
         row.put("updatedAt", now());
         row.put("createdBy", user.get("username"));
@@ -193,9 +199,10 @@ public final class Store {
             if ("purchases".equals(module)) row.put("orderNo", row.get("billNo"));
             row.putIfAbsent("approvalStatus", "未提交");
         }
-        handleFile(row);
-        handlePassword(row, null);
+        if ("users".equals(module)) handlePassword(row, null);
         BusinessRules.calculate(this, module, row);
+        handleFile(row);
+        BusinessRules.applyProjectLocation(this, module, row);
         table(module).add(row);
         log(module, row, user, "新增", "新增记录");
         persist();
@@ -209,18 +216,28 @@ public final class Store {
         checkProject(row, user);
         if (Set.of("已审批", "已签订").contains(str(row.get("status")))) throw new IllegalStateException("已审批或已签订的数据已锁定，不能修改");
         if ("待审批".equals(str(row.get("status")))) throw new IllegalStateException("审批中的数据不能修改，请先由审批人驳回");
-        String oldPassword = str(row.get("passwordHash"));
-        values.forEach((key, value) -> {
-            if (!Set.of("id", "createdAt", "createdBy", "createdName", "billNo", "orderNo", "passwordHash").contains(key)) row.put(key, value);
-        });
-        if (!isAdmin(user)) row.put("projectId", user.get("projectId"));
-        row.put("updatedAt", now());
-        handleFile(row);
-        handlePassword(row, oldPassword);
-        BusinessRules.calculate(this, module, row);
-        log(module, row, user, "修改", "修改记录");
+        Map<String, Object> updated = new LinkedHashMap<>(row);
+        updated.putAll(editableFields(module, values));
+        if (!isAdmin(user)) updated.put("projectId", user.get("projectId"));
+        updated.put("updatedAt", now());
+        if ("users".equals(module)) handlePassword(updated, str(row.get("passwordHash")));
+        BusinessRules.calculate(this, module, updated);
+        handleFile(updated);
+        BusinessRules.applyProjectLocation(this, module, updated);
+        row.clear();
+        row.putAll(updated);
+        log(module, updated, user, "修改", "修改记录");
         persist();
-        return sanitize(row, module);
+        return sanitize(updated, module);
+    }
+
+    private static Map<String, Object> editableFields(String module, Map<String, Object> values) {
+        Map<String, Object> editable = new LinkedHashMap<>(values);
+        METADATA_FIELDS.forEach(editable::remove);
+        if (WORKFLOW_MODULES.contains(module)) WORKFLOW_FIELDS.forEach(editable::remove);
+        if ("purchases".equals(module)) PURCHASE_RECEIPT_FIELDS.forEach(editable::remove);
+        if (!"users".equals(module)) editable.remove("password");
+        return editable;
     }
 
     public synchronized void delete(String module, String id, Map<String, Object> user) throws IOException {
@@ -243,23 +260,28 @@ public final class Store {
         checkProject(row, user);
         if (Set.of("待审批", "已审批").contains(str(row.get("status")))) throw new IllegalStateException("当前状态不能重复提交");
         BusinessRules.validateSubmit(module, row);
+        List<Node> nodes = workflow.submissionNodes(module);
+        String firstNode = nodes.get(0).name();
+        String flowName = workflow.flowName(module);
+        String approvalId = UUID.randomUUID().toString();
         row.put("status", "待审批");
         row.put("approvalStatus", "审批中");
-        row.put("currentNode", firstNode(module));
+        row.put("currentNode", firstNode);
+        row.put("workflowInstanceId", approvalId);
         row.put("submittedAt", now());
         row.put("updatedAt", now());
         Map<String, Object> approval = new LinkedHashMap<>();
-        approval.put("id", UUID.randomUUID().toString().substring(0, 8));
+        approval.put("id", approvalId);
         approval.put("recordId", id);
         approval.put("module", module);
         approval.put("moduleName", moduleName(module));
-        approval.put("flowName", flowName(module));
+        approval.put("flowName", flowName);
         approval.put("billNo", row.getOrDefault("billNo", id));
         approval.put("projectId", row.get("projectId"));
         approval.put("title", row.getOrDefault("title", row.getOrDefault("name", moduleName(module) + "审批")));
         approval.put("amount", row.getOrDefault("amount", row.getOrDefault("totalScore", 0)));
         approval.put("status", "待审批");
-        approval.put("currentNode", firstNode(module));
+        approval.put("currentNode", firstNode);
         approval.put("currentApprover", "");
         approval.put("initiator", user.get("username"));
         approval.put("initiatorName", user.get("name"));
@@ -267,29 +289,28 @@ public final class Store {
         approval.put("updatedAt", now());
         approval.put("history", new ArrayList<Map<String, Object>>());
         table("workflowApprovals").add(approval);
-        log(module, row, user, "提交", "提交至" + firstNode(module));
-        persist(connection -> workflow.start(connection, approval, this));
+        log(module, row, user, "提交", "提交至" + firstNode);
+        List<Map<String, Object>> users = table("users");
+        persist(connection -> workflow.start(connection, approval, nodes, users));
         return sanitize(row, module);
     }
 
     @SuppressWarnings("unchecked")
     public synchronized Map<String, Object> approve(String approvalId, String action, String comment,
                                                      Map<String, Object> user) throws IOException {
-        if (!workflow.canApprove(approvalId, user)) throw new SecurityException("您不是当前节点的候选人，或该任务已被处理");
         if (!Set.of("pass", "reject").contains(action)) throw new IllegalArgumentException("审批动作无效");
+        if (comment.length() > 1000) throw new IllegalArgumentException("审批意见不能超过 1000 个字符");
+        ApprovalTask task = workflow.requireApprovalTask(approvalId, user);
         Map<String, Object> approval = mutable("workflowApprovals", approvalId);
         if (!"待审批".equals(str(approval.get("status")))) throw new IllegalStateException("该流程已处理");
         boolean pass = "pass".equals(action);
         String module = str(approval.get("module"));
-        String currentNode = str(approval.get("currentNode"));
+        String currentNode = task.name();
         Map<String, Object> row = mutable(module, str(approval.get("recordId")));
         checkProject(row, user);
-        List<String> nodes = workflow.nodeNames(module);
-        int nodeIndex = nodes.indexOf(currentNode);
-        if (nodeIndex < 0) throw new IllegalStateException("当前节点不在流程定义中，请检查流程配置");
-        boolean finished = pass && nodeIndex == nodes.size() - 1;
+        boolean finished = pass && task.nextNodeName() == null;
         if (finished && PAYMENT_MODULES.contains(module)) BusinessRules.onPaymentApproved(this, module, row);
-        String nextNode = pass ? (finished ? "完成" : nodes.get(nodeIndex + 1)) : "发起人修改";
+        String nextNode = pass ? (finished ? "完成" : task.nextNodeName()) : "发起人修改";
         approval.put("status", pass ? (finished ? "已通过" : "待审批") : "已驳回");
         approval.put("currentNode", nextNode);
         approval.put("updatedAt", now());
@@ -301,8 +322,8 @@ public final class Store {
         if (finished) row.put("approvedAt", now());
         row.put("approverName", user.get("name"));
         row.put("approvalComment", comment);
-        List<Map<String, Object>> history = (List<Map<String, Object>>) approval.get("history");
-        if (history == null) history = new ArrayList<>();
+        List<Map<String, Object>> previousHistory = (List<Map<String, Object>>) approval.get("history");
+        List<Map<String, Object>> history = previousHistory == null ? new ArrayList<>() : new ArrayList<>(previousHistory);
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("node", currentNode);
         event.put("action", pass ? "通过" : "驳回");
@@ -313,7 +334,7 @@ public final class Store {
         history.add(event);
         approval.put("history", history);
         log(module, row, user, pass ? "审批通过" : "审批驳回", comment);
-        persist(connection -> workflow.complete(connection, approval, currentNode, action, comment, user, nextNode, finished, this));
+        persist(connection -> workflow.complete(connection, approval, task, pass, finished, comment, user, nextNode));
         return new LinkedHashMap<>(approval);
     }
 
@@ -325,7 +346,9 @@ public final class Store {
         if ("已收货".equals(str(row.get("receiptStatus")))) throw new IllegalStateException("该订单已完成收货，不能重复入库");
         double quantity = number(values.get("actualQuantity"));
         double price = number(values.get("actualPrice"));
-        if (quantity <= 0 || price < 0) throw new IllegalArgumentException("实收数量和价格必须有效");
+        if (!Double.isFinite(quantity * price) || quantity <= 0 || price < 0) {
+            throw new IllegalArgumentException("实收数量和价格必须有效");
+        }
         row.put("actualQuantity", quantity);
         row.put("actualPrice", price);
         row.put("actualAmount", BusinessRules.round(quantity * price));
@@ -362,12 +385,20 @@ public final class Store {
                 }).collect(Collectors.toCollection(ArrayList::new));
     }
 
-    public synchronized Map<String, Object> workflowDetail(String module, String recordId,
+    public synchronized Map<String, Object> workflowDetail(String module, String recordId, String approvalId,
                                                             Map<String, Object> user) throws IOException {
         checkAccess(module, user, false);
         Map<String, Object> record = find(module, recordId);
         checkProject(record, user);
-        Map<String, Object> detail = workflow.detail(module, recordId);
+        boolean exactApproval = approvalId != null && !approvalId.isBlank();
+        if (exactApproval && !workflow.visibleIds(user).contains(approvalId)) {
+            throw new SecurityException("无权查看指定的审批记录");
+        }
+        String instanceId = exactApproval ? approvalId : str(record.get("workflowInstanceId"));
+        Map<String, Object> detail = workflow.detail(module, recordId, instanceId);
+        if (exactApproval && !Boolean.TRUE.equals(detail.get("exists"))) {
+            throw new NoSuchElementException("审批记录不存在或不属于该单据");
+        }
         detail.put("record", record);
         return detail;
     }
@@ -377,10 +408,9 @@ public final class Store {
         return workflow.definitions();
     }
 
-    public synchronized Map<String, Object> dashboard(Map<String, Object> user, String year, String projectId,
-                                                       String branch, String mode) throws IOException {
-        return BusinessRules.dashboard(this, user, year, isAdmin(user) ? projectId : str(user.get("projectId")),
-                isAdmin(user) ? branch : "", mode);
+    public synchronized Map<String, Object> dashboard(Map<String, Object> user, DashboardFilter filter) throws IOException {
+        return BusinessRules.dashboard(this, user, filter.year(), isAdmin(user) ? filter.projectId() : str(user.get("projectId")),
+                isAdmin(user) ? filter.branch() : "", filter.mode());
     }
 
     public synchronized Map<String, Object> file(String id, Map<String, Object> user) {
@@ -422,20 +452,16 @@ public final class Store {
     }
 
     private void handlePassword(Map<String, Object> row, String oldHash) {
-        if (!row.containsKey("password")) {
-            if (oldHash != null) row.put("passwordHash", oldHash);
-            return;
-        }
         String password = str(row.remove("password"));
-        if (password.isEmpty() && oldHash != null) row.put("passwordHash", oldHash);
-        else if (password.length() < 6) throw new IllegalArgumentException("密码至少 6 位");
-        else row.put("passwordHash", hashPassword(password));
+        if (password.isEmpty() && oldHash != null) return;
+        if (password.length() < 6) throw new IllegalArgumentException("密码至少 6 位");
+        row.put("passwordHash", PasswordHasher.hash(password));
     }
 
-    public void checkAccess(String module, Map<String, Object> user, boolean write) {
+    private void checkAccess(String module, Map<String, Object> user, boolean write) {
         checkModule(module);
         if (SYSTEM_MODULES.contains(module) && !isAdmin(user)
-                && !(write == false && "organizations".equals(module))) {
+                && !(!write && "organizations".equals(module))) {
             throw new SecurityException("普通用户无系统管理权限");
         }
         if (write && READONLY_MODULES.contains(module)) throw new SecurityException("该模块为自动汇总或只读数据");
@@ -482,14 +508,6 @@ public final class Store {
         return String.format("%s%s%04d", prefix, date, count);
     }
 
-    private String firstNode(String module) throws IOException {
-        return workflow.firstNode(module);
-    }
-
-    private String flowName(String module) throws IOException {
-        return workflow.flowName(module);
-    }
-
     static String moduleName(String module) {
         Map<String, String> names = Map.ofEntries(Map.entry("purchases", "采购收货"), Map.entry("plans", "专项方案策划"),
                 Map.entry("materialPayments", "物资付款"), Map.entry("salaryPayments", "工资付款"),
@@ -503,13 +521,14 @@ public final class Store {
         persist(null);
     }
 
-    synchronized void persist(Database.SqlWork additionalWork) throws IOException {
+    synchronized void persist(BusinessRecordDao.SqlWork additionalWork) throws IOException {
         try {
             database.persist(tables, additionalWork);
         } catch (IOException e) {
             try {
                 tables = database.load();
             } catch (IOException reloadFailure) {
+                tables = null;
                 e.addSuppressed(reloadFailure);
             }
             throw e;
@@ -528,33 +547,4 @@ public final class Store {
         return "ADMIN".equals(str(user.get("role")));
     }
 
-    static String hashPassword(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(digest);
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    static String str(Object value) {
-        return value == null ? "" : String.valueOf(value);
-    }
-
-    static double number(Object value) {
-        if (value instanceof Number n) return n.doubleValue();
-        try {
-            return str(value).isEmpty() ? 0 : Double.parseDouble(str(value));
-        } catch (NumberFormatException e) {
-            return 0;
-        }
-    }
-
-    static double round(double value) {
-        return BusinessRules.round(value);
-    }
-
-    static String now() {
-        return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-    }
 }

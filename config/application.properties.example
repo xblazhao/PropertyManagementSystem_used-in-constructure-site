@@ -5,3 +5,7 @@ db.password=请填写本机MySQL密码
 db.pool.maximumSize=10
 db.pool.minimumIdle=2
 db.pool.connectionTimeout=10000
+
+# 仅在单独的演示数据库中启用。
+app.initializeDemo=false
+# 首次初始化正式数据库时，通过 APP_BOOTSTRAP_ADMIN_PASSWORD 环境变量传入管理员密码。

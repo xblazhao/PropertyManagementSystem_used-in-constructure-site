@@ -1,4 +1,4 @@
-package com.cscec.wuye;
+package com.cscec.wuye.service;
 
 import org.junit.jupiter.api.Test;
 

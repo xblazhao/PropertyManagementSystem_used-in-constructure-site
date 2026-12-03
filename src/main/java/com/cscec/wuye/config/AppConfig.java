@@ -1,4 +1,4 @@
-package com.cscec.wuye;
+package com.cscec.wuye.config;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,7 +14,9 @@ public final class AppConfig {
             "db.url", "DB_URL",
             "db.username", "DB_USERNAME",
             "db.password", "DB_PASSWORD",
-            "db.pool.maximumSize", "DB_POOL_MAXIMUM_SIZE"
+            "db.pool.maximumSize", "DB_POOL_MAXIMUM_SIZE",
+            "app.initializeDemo", "APP_INITIALIZE_DEMO",
+            "app.bootstrapAdminPassword", "APP_BOOTSTRAP_ADMIN_PASSWORD"
     );
     private final Properties properties = new Properties();
 
@@ -25,6 +27,7 @@ public final class AppConfig {
         properties.setProperty("db.pool.maximumSize", "10");
         properties.setProperty("db.pool.minimumIdle", "2");
         properties.setProperty("db.pool.connectionTimeout", "10000");
+        properties.setProperty("app.initializeDemo", "false");
         if (Files.isRegularFile(CONFIG_FILE)) {
             try (var reader = Files.newBufferedReader(CONFIG_FILE, StandardCharsets.UTF_8)) {
                 properties.load(reader);
@@ -47,6 +50,17 @@ public final class AppConfig {
         } catch (NumberFormatException e) {
             throw new IllegalStateException("配置项 " + key + " 必须是整数");
         }
+    }
+
+    public boolean getBoolean(String key) {
+        String value = get(key).trim();
+        if ("true".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalStateException("配置项 " + key + " 必须是 true 或 false");
     }
 
     public String maskedUrl() {

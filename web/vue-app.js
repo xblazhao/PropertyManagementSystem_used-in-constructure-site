@@ -191,7 +191,9 @@
       const record = computed(() => detail.value.record || {});
       const load = async () => {
         loading.value = true;
-        try { detail.value = await api(`/api/workflow-detail?module=${props.module}&recordId=${props.recordId}`); }
+        const params = new URLSearchParams({ module: props.module, recordId: props.recordId });
+        if (props.approvalId) params.set('approvalId', props.approvalId);
+        try { detail.value = await api(`/api/workflow-detail?${params}`); }
         catch (error) { ElMessage.error(error.message); }
         finally { loading.value = false; }
       };
@@ -334,11 +336,26 @@
       };
 
       const monthOf = row => String(row.month || row.date || row.period || row.paymentDate || row.createdAt || '').slice(0, 7);
+      const loadSummarySource = async source => {
+        const pageSize = 10000;
+        const records = [];
+        let page = 1;
+        let total;
+        do {
+          const result = await api(`/api/records?module=${encodeURIComponent(source)}&page=${page}&size=${pageSize}`);
+          records.push(...result.records);
+          total ??= result.total;
+          if (result.records.length < pageSize) break;
+          page++;
+        } while (records.length < total);
+        return records;
+      };
+
       const loadSummary = async () => {
         const config = schema.value.summary;
-        const responses = await Promise.all(config.sources.map(source => api(`/api/records?module=${source}&page=1&size=10000`)));
+        const responses = await Promise.all(config.sources.map(loadSummarySource));
         const groups = new Map();
-        responses.forEach(({ records }, sourceIndex) => {
+        responses.forEach((records, sourceIndex) => {
           const source = config.sources[sourceIndex];
           records.forEach(row => {
             if (config.approvedOnly && row.status !== '已审批') return;
@@ -791,7 +808,8 @@
     name: 'DashboardPage',
     props: { scope: { type: String, required: true } },
     setup(props) {
-      const filters = reactive({ year: '2026', branch: '', projectId: '', mode: '' });
+      const currentYear = () => String(new Date().getFullYear());
+      const filters = reactive({ year: currentYear(), branch: '', projectId: '', mode: '' });
       const branches = ref([]);
       const data = ref({});
       const title = computed(() => ({ company: '公司看板', branch: '分公司看板', project: '项目看板' }[props.scope]));
@@ -844,7 +862,10 @@
         };
       });
       const reset = () => {
-        filters.year = '2026'; filters.branch = ''; filters.projectId = props.scope === 'project' ? (state.user.projectId || state.data.projects[0]?.id || '') : ''; filters.mode = '';
+        filters.year = currentYear();
+        filters.branch = '';
+        filters.projectId = props.scope === 'project' ? (state.user.projectId || state.data.projects[0]?.id || '') : '';
+        filters.mode = '';
         load();
       };
       watch(() => props.scope, async () => {

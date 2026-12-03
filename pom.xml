@@ -62,8 +62,6 @@
     </dependencies>
 
     <build>
-        <sourceDirectory>src</sourceDirectory>
-        <testSourceDirectory>test</testSourceDirectory>
         <finalName>wuye-management</finalName>
         <plugins>
             <plugin>

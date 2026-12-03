@@ -1,4 +1,7 @@
-package com.cscec.wuye;
+package com.cscec.wuye.dao;
+
+import com.cscec.wuye.config.AppConfig;
+import com.cscec.wuye.util.RecordValues;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -17,6 +20,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -25,9 +29,16 @@ import java.util.Map;
 import java.util.Set;
 
 /** MySQL-backed transactional repository. Indexed columns support relational queries; JSON preserves module-specific fields. */
-public final class Database implements AutoCloseable {
+public final class BusinessRecordDao implements AutoCloseable {
     @FunctionalInterface
-    interface SqlWork { void execute(Connection connection) throws Exception; }
+    public interface SqlWork {
+        void execute(Connection connection) throws Exception;
+    }
+
+    @FunctionalInterface
+    private interface Transaction<T> {
+        T execute(Connection connection) throws Exception;
+    }
 
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final String UPSERT = """
@@ -43,7 +54,7 @@ public final class Database implements AutoCloseable {
     private final HikariDataSource dataSource;
     private Map<String, Map<String, Map<String, Object>>> committed = new LinkedHashMap<>();
 
-    public Database(AppConfig config) throws IOException {
+    public BusinessRecordDao(AppConfig config) throws IOException {
         try {
             Class.forName("com.mysql.cj.jdbc.Driver");
             ensureDatabase(config);
@@ -61,8 +72,13 @@ public final class Database implements AutoCloseable {
             hikari.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
             hikari.addDataSourceProperty("rewriteBatchedStatements", "true");
             dataSource = new HikariDataSource(hikari);
-            Flyway.configure().dataSource(dataSource).locations("classpath:db/migration")
-                    .validateMigrationNaming(true).load().migrate();
+            try {
+                Flyway.configure().dataSource(dataSource).locations("classpath:db/migration")
+                        .validateMigrationNaming(true).load().migrate();
+            } catch (RuntimeException e) {
+                dataSource.close();
+                throw e;
+            }
         } catch (ClassNotFoundException | SQLException e) {
             throw new IOException("MySQL 初始化失败，请检查服务、账号密码及 config/application.properties：" + e.getMessage(), e);
         } catch (RuntimeException e) {
@@ -93,15 +109,18 @@ public final class Database implements AutoCloseable {
         Map<String, List<Map<String, Object>>> tables = new LinkedHashMap<>();
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     SELECT data_json FROM wuye_business_record
+                     SELECT module, record_id, created_at, updated_at, data_json FROM wuye_business_record
                      ORDER BY created_at DESC, module, record_id
                      """)) {
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
-                    Map<String, Object> row = readMap(result.getString(1));
-                    String module = Store.str(row.get("_module"));
+                    String module = result.getString(1);
+                    Map<String, Object> row = readMap(result.getString(5));
                     row.remove("_module");
                     if (module.isEmpty()) throw new IOException("数据库记录缺少模块标识");
+                    row.put("id", result.getString(2));
+                    addTimestamp(row, "createdAt", result.getObject(3, LocalDateTime.class));
+                    addTimestamp(row, "updatedAt", result.getObject(4, LocalDateTime.class));
                     tables.computeIfAbsent(module, key -> new ArrayList<>()).add(row);
                 }
             }
@@ -109,17 +128,6 @@ public final class Database implements AutoCloseable {
             return tables;
         } catch (SQLException e) {
             throw sql("读取 MySQL 业务数据失败", e);
-        }
-    }
-
-    public synchronized boolean isEmpty() throws IOException {
-        try (Connection connection = dataSource.getConnection();
-             Statement statement = connection.createStatement();
-             ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM wuye_business_record")) {
-            result.next();
-            return result.getLong(1) == 0;
-        } catch (SQLException e) {
-            throw sql("检查 MySQL 数据状态失败", e);
         }
     }
 
@@ -132,42 +140,70 @@ public final class Database implements AutoCloseable {
     }
 
     public synchronized void persist(Map<String, List<Map<String, Object>>> tables, SqlWork additionalWork) throws IOException {
-        Map<String, Map<String, Map<String, Object>>> desired = index(tables);
-        if (desired.equals(committed) && additionalWork == null) return;
+        if (additionalWork == null && index(tables).equals(committed)) {
+            return;
+        }
+        committed = inTransaction("保存 MySQL 业务数据失败", connection -> {
+            // Workflow transitions can set the current approver on the approval record.
+            if (additionalWork != null) {
+                additionalWork.execute(connection);
+            }
+            Map<String, Map<String, Map<String, Object>>> desired = index(tables);
+            Set<String> modules = new LinkedHashSet<>(committed.keySet());
+            modules.addAll(desired.keySet());
+            for (String module : modules) {
+                Map<String, Map<String, Object>> before = committed.getOrDefault(module, Map.of());
+                Map<String, Map<String, Object>> after = desired.getOrDefault(module, Map.of());
+                for (Map.Entry<String, Map<String, Object>> entry : after.entrySet()) {
+                    if (!entry.getValue().equals(before.get(entry.getKey()))) {
+                        upsert(connection, module, entry.getValue());
+                    }
+                }
+                for (String id : before.keySet()) {
+                    if (!after.containsKey(id)) {
+                        delete(connection, module, id);
+                    }
+                }
+            }
+            return copyIndex(desired);
+        });
+    }
+
+    void inTransaction(SqlWork work) throws IOException {
+        inTransaction("保存审批数据失败", connection -> {
+            work.execute(connection);
+            return null;
+        });
+    }
+
+    private <T> T inTransaction(String message, Transaction<T> work) throws IOException {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                Set<String> modules = new LinkedHashSet<>();
-                modules.addAll(committed.keySet());
-                modules.addAll(desired.keySet());
-                for (String module : modules) {
-                    Map<String, Map<String, Object>> before = committed.getOrDefault(module, Map.of());
-                    Map<String, Map<String, Object>> after = desired.getOrDefault(module, Map.of());
-                    for (Map.Entry<String, Map<String, Object>> entry : after.entrySet()) {
-                        if (!entry.getValue().equals(before.get(entry.getKey()))) upsert(connection, module, entry.getValue());
-                    }
-                    for (String id : before.keySet()) {
-                        if (!after.containsKey(id)) delete(connection, module, id);
-                    }
-                }
-                if (additionalWork != null) additionalWork.execute(connection);
+                T result = work.execute(connection);
                 connection.commit();
-                committed = copyIndex(desired);
+                return result;
             } catch (Exception e) {
-                connection.rollback();
-                if (e instanceof IOException io) throw io;
-                if (e instanceof SQLException sqlException) throw sql("保存 MySQL 业务数据失败", sqlException);
-                throw new IOException("业务数据序列化失败", e);
-            } finally {
-                connection.setAutoCommit(true);
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackError) {
+                    e.addSuppressed(rollbackError);
+                }
+                if (e instanceof IOException ioException) {
+                    throw ioException;
+                }
+                if (e instanceof SQLException sqlException) {
+                    throw sql(message, sqlException);
+                }
+                throw new IOException(message, e);
             }
         } catch (SQLException e) {
-            throw sql("获取 MySQL 事务连接失败", e);
+            throw sql(message, e);
         }
     }
 
     private void upsert(Connection connection, String module, Map<String, Object> row) throws SQLException, IOException {
-        String id = Store.str(row.get("id"));
+        String id = RecordValues.str(row.get("id"));
         if (id.isEmpty()) throw new IOException("模块 " + module + " 存在缺少 ID 的记录");
         try (PreparedStatement statement = connection.prepareStatement(UPSERT)) {
             statement.setString(1, module);
@@ -175,7 +211,7 @@ public final class Database implements AutoCloseable {
             statement.setString(3, nullable(row.get("projectId")));
             statement.setString(4, nullable(row.get("status")));
             statement.setString(5, nullable(row.getOrDefault("billNo", row.get("orderNo"))));
-            statement.setString(6, nullable(BusinessRules.month(row)));
+            statement.setString(6, nullable(RecordValues.month(row)));
             setTimestamp(statement, 7, row.get("createdAt"));
             setTimestamp(statement, 8, row.get("updatedAt"));
             Map<String, Object> stored = new LinkedHashMap<>(row);
@@ -194,16 +230,33 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    public synchronized void recordMigration(String source, int count) throws IOException {
+    public boolean hasInitializationMarker() throws IOException {
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
+             PreparedStatement statement = connection.prepareStatement("SELECT id FROM wuye_initialization WHERE id = 1");
+             ResultSet result = statement.executeQuery()) {
+            return result.next();
+        } catch (SQLException e) {
+            throw sql("检查数据初始化状态失败", e);
+        }
+    }
+
+    public void recordInitialization(Connection connection, String source, int count, String remark) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO wuye_initialization (id) VALUES (1)")) {
+            statement.executeUpdate();
+        }
+        if (source != null) {
+            recordMigration(connection, source, count, remark);
+        }
+    }
+
+    private void recordMigration(Connection connection, String source, int count, String remark) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
                      "INSERT INTO wuye_migration_log(source_file, record_count, remark) VALUES (?, ?, ?)")) {
             statement.setString(1, source);
             statement.setInt(2, count);
-            statement.setString(3, "旧版二进制数据已迁移，原文件保留用于备份");
+            statement.setString(3, remark);
             statement.executeUpdate();
-        } catch (SQLException e) {
-            throw sql("写入旧版数据迁移日志失败", e);
         }
     }
 
@@ -228,7 +281,7 @@ public final class Database implements AutoCloseable {
         Map<String, Map<String, Map<String, Object>>> result = new LinkedHashMap<>();
         tables.forEach((module, rows) -> {
             Map<String, Map<String, Object>> indexed = new LinkedHashMap<>();
-            rows.forEach(row -> indexed.put(Store.str(row.get("id")), row));
+            rows.forEach(row -> indexed.put(RecordValues.str(row.get("id")), row));
             result.put(module, indexed);
         });
         return result;
@@ -253,12 +306,18 @@ public final class Database implements AutoCloseable {
     }
 
     private static String nullable(Object value) {
-        String text = Store.str(value);
+        String text = RecordValues.str(value);
         return text.isEmpty() ? null : text;
     }
 
+    private static void addTimestamp(Map<String, Object> row, String key, LocalDateTime value) {
+        if (value != null && RecordValues.str(row.get(key)).isBlank()) {
+            row.put(key, RecordValues.formatTimestamp(value));
+        }
+    }
+
     private static void setTimestamp(PreparedStatement statement, int index, Object value) throws SQLException {
-        String text = Store.str(value).trim().replace('T', ' ');
+        String text = RecordValues.str(value).trim().replace('T', ' ');
         if (text.isEmpty()) {
             statement.setNull(index, Types.TIMESTAMP);
             return;
