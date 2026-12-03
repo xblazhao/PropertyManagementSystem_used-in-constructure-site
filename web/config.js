@@ -17,8 +17,9 @@
       item('companyDashboard', '公司看板'), item('branchDashboard', '分公司看板'), item('projectDashboard', '项目看板')
     ]),
     group('品质管理', 'quality', [
-      item('qualityProjects', '项目管理'), item('qualityChecks', '品质检查考核'), item('redBlackList', '后勤品质红黑榜')
+      item('qualityChecks', '品质检查考核'), item('redBlackList', '后勤品质红黑榜')
     ]),
+    item('qualityProjects', '项目管理', 'project'),
     group('资源管理', 'resource', [
       item('suppliers', '后勤供应商信息库'), item('cloudSuppliers', '云筑网供应商资源库'),
       item('materialSuppliers', '运营物资供应商资源库'), item('supplierMatches', '项目供应商适配表')
