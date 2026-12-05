@@ -22,20 +22,32 @@
     text('name', '机构名称')
   ];
   D('organizations', '组织机构', orgFields, { noProject: true, filters: orgFilters });
-  D('projects', '项目目录', [
-    text('name', '项目名称', true),
-    organization('parentId', '上级机构', { required: true }),
+  D('projects', '项目管理', [
+    text('name', '项目简称', true),
+    organization('parentId', '所属上级', { required: true }),
+    text('cloudLaborCode', '云筑劳务项目编号'),
+    text('contractName', '项目合同名称'),
+    select('scale', '项目规模', ['小型', '中型', '大型', '特大型']),
+    f('buildingArea', '建筑面积（㎡）', 'number', { min: 0 }),
+    f('workerAverage', '工人平均数', 'number', { min: 0 }),
+    f('contractDuration', '合同工期（天）', 'number', { min: 0 }),
+    money('contractAmount', '合同金额（元）'),
+    select('mode', '物业模式', ['新模式', '老模式']),
+    f('entryDate', '进场日期', 'date'),
     f('companyName', '所属公司', 'text', { readonly: true }),
     f('branch', '所属分公司', 'text', { readonly: true }),
     text('projectCode', '项目编号'),
     text('manager', '项目负责人'),
-    select('mode', '物业模式', ['新模式', '老模式']),
-    select('scale', '项目规模', ['小型', '中型', '大型', '特大型']),
     f('longitude', '项目经度', 'number'),
     f('latitude', '项目纬度', 'number'),
     f('radius', '考勤半径(米)', 'number', { min: 50 }),
     enabled(), C.remark
-  ], { noProject: true, adminWrite: true, filters: [organization('parentId', '所属上级'), text('name', '项目名称')] });
+  ], {
+    noProject: true, adminWrite: true, importable: true, idColumn: '项目ID',
+    columns: ['cloudLaborCode', 'parentId', 'contractName', 'name', 'scale', 'buildingArea', 'workerAverage', 'contractDuration', 'contractAmount', 'mode', 'entryDate', 'status'],
+    filters: [organization('parentId', '所属上级'), f('id', '项目', 'projectPick'), text('cloudLaborCode', '云筑劳务项目编号'),
+      select('mode', '物业模式', ['新模式', '老模式']), select('scale', '项目规模', ['小型', '中型', '大型', '特大型']), f('entryDate', '进场日期', 'dateRange')]
+  });
   D('users', '账户管理', [
     text('username', '用户名', true), text('name', '姓名', true), text('phone', '手机号'),
     enabled('启用标记'),

@@ -7,7 +7,7 @@
     <groupId>com.cscec</groupId>
     <artifactId>wuye-management</artifactId>
     <version>1.2.0</version>
-    <name>中建三局三公司后勤物业管理系统</name>
+    <name>项目物业管理系统</name>
     <description>工地项目后勤物业全周期管理系统</description>
 
     <properties>

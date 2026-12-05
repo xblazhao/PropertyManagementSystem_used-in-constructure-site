@@ -1,4 +1,4 @@
-# 工地后勤物业管理系统
+# 项目物业管理系统
 
 系统覆盖项目、人员、采购收货、资金、合同、审批和经营看板。前端使用 Vue 3、Element Plus 和 ECharts，后端使用 Java 17、内嵌 HTTP 服务和 MySQL 8。Maven Wrapper 用于构建，Flyway 用于数据库迁移。
 

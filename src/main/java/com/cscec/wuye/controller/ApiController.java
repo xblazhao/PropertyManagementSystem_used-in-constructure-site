@@ -104,7 +104,8 @@ public final class ApiController implements HttpHandler {
                 return;
             }
             if ("/api/file".equals(path) && "GET".equals(method)) {
-                download(exchange, user, query(exchange).get("id"));
+                Map<String, String> fileQuery = query(exchange);
+                download(exchange, user, fileQuery.getOrDefault("module", "library"), fileQuery.get("id"), fileQuery.getOrDefault("kind", "file"));
                 return;
             }
             if ("/api/workflow-detail".equals(path) && "GET".equals(method)) {
@@ -191,6 +192,25 @@ public final class ApiController implements HttpHandler {
         result.put("total", all.size());
         result.put("page", page);
         result.put("size", size);
+        // 合计行：sum=amount,actualAmount 对全部筛选结果求和。
+        String sum = q.getOrDefault("sum", "").trim();
+        if (!sum.isEmpty()) {
+            Map<String, Object> totals = new LinkedHashMap<>();
+            for (String field : sum.split(",")) {
+                if (!field.matches("[A-Za-z][A-Za-z0-9]{0,63}")) continue;
+                java.math.BigDecimal total = java.math.BigDecimal.ZERO;
+                for (Map<String, Object> row : all) {
+                    try {
+                        String value = str(row.get(field));
+                        if (!value.isBlank()) total = total.add(new java.math.BigDecimal(value));
+                    } catch (NumberFormatException ignored) {
+                        // Non-numeric values are not part of the total.
+                    }
+                }
+                totals.put(field, total.setScale(2, java.math.RoundingMode.HALF_UP).doubleValue());
+            }
+            result.put("totals", totals);
+        }
         json(exchange, 200, result);
     }
 
@@ -239,8 +259,8 @@ public final class ApiController implements HttpHandler {
         exchange.getResponseBody().write(bytes);
     }
 
-    private void download(HttpExchange exchange, Map<String, Object> user, String id) throws IOException {
-        Map<String, Object> file = businessService.file(id, user);
+    private void download(HttpExchange exchange, Map<String, Object> user, String module, String id, String kind) throws IOException {
+        Map<String, Object> file = businessService.file(module, id, kind, user);
         Path path = businessService.uploadedFile(str(file.get("filePath")));
         if (!Files.isRegularFile(path)) {
             throw new NoSuchElementException("附件文件不存在");
@@ -266,6 +286,12 @@ public final class ApiController implements HttpHandler {
             String value = parameters.getOrDefault(key, "").trim();
             if (!value.isEmpty()) fields.put(key, value);
         }
+        // Generic list filters: eq_<field>, like_<field>, from_<field>, to_<field>, in_<field> (comma separated) and sort.
+        parameters.forEach((key, raw) -> {
+            String value = raw == null ? "" : raw.trim();
+            if (value.isEmpty()) return;
+            if (key.matches("(eq|like|from|to|in)_[A-Za-z][A-Za-z0-9]{0,63}") || "sort".equals(key)) fields.put(key, value);
+        });
         return new RecordFilter(parameters.getOrDefault("projectId", ""), parameters.getOrDefault("status", ""),
                 parameters.getOrDefault("month", ""), parameters.getOrDefault("keyword", ""), fields);
     }

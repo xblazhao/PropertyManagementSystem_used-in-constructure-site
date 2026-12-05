@@ -2,7 +2,7 @@
   "name": "wuye-web",
   "private": true,
   "version": "1.2.0",
-  "description": "后勤物业管理系统前端依赖",
+  "description": "项目物业管理系统前端依赖",
   "dependencies": {
     "@element-plus/icons-vue": "2.3.1",
     "axios": "1.7.9",

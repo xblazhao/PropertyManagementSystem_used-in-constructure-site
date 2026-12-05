@@ -21,7 +21,9 @@ final class BusinessRules {
     private BusinessRules() {}
 
     static void calculate(BusinessService store, String module, Map<String, Object> row) {
-        if ("purchases".equals(module)) {
+        if ("purchases".equals(module) && row.get("items") instanceof List<?> items && !items.isEmpty()) {
+            calculatePurchaseItems(row, items);
+        } else if ("purchases".equals(module)) {
             double quantity = number(row.get("quantity"));
             double price = number(row.get("price"));
             if (!Double.isFinite(quantity * price) || quantity <= 0 || price < 0) {
@@ -77,6 +79,99 @@ final class BusinessRules {
         if ("attendance".equals(module)) validateAttendance(store, row);
     }
 
+    private static final List<String> PURCHASE_ITEM_FIELDS = List.of("category", "materialName", "spec", "unit",
+            "quantity", "price", "actualQuantity", "actualPrice");
+
+    /** Multi-line purchase list (物资清单): normalises lines and keeps the legacy single-line fields in sync. */
+    static void calculatePurchaseItems(Map<String, Object> row, List<?> items) {
+        if (items.size() > 500) throw new IllegalArgumentException("物资清单最多 500 行");
+        List<Map<String, Object>> lines = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        Set<String> units = new java.util.LinkedHashSet<>();
+        double quantityTotal = 0, amountTotal = 0;
+        for (Object raw : items) {
+            if (!(raw instanceof Map<?, ?> source)) throw new IllegalArgumentException("物资清单格式不正确");
+            Map<String, Object> line = new LinkedHashMap<>();
+            for (String key : PURCHASE_ITEM_FIELDS) if (source.get(key) != null) line.put(key, source.get(key));
+            String name = str(line.get("materialName")).trim();
+            double quantity = number(line.get("quantity"));
+            double price = number(line.get("price"));
+            if (name.isEmpty()) throw new IllegalArgumentException("物资清单第 " + (lines.size() + 1) + " 行请填写物资名称");
+            if (!Double.isFinite(quantity * price) || quantity <= 0 || price < 0) {
+                throw new IllegalArgumentException("物资清单第 " + (lines.size() + 1) + " 行采购数量必须大于 0，价格不能为负数");
+            }
+            double actualQuantity = line.containsKey("actualQuantity") && !str(line.get("actualQuantity")).isBlank()
+                    ? number(line.get("actualQuantity")) : quantity;
+            double actualPrice = line.containsKey("actualPrice") && !str(line.get("actualPrice")).isBlank()
+                    ? number(line.get("actualPrice")) : price;
+            if (!Double.isFinite(actualQuantity * actualPrice) || actualQuantity < 0 || actualPrice < 0) {
+                throw new IllegalArgumentException("物资清单第 " + (lines.size() + 1) + " 行收货数量和价格不能为负数");
+            }
+            line.put("materialName", name);
+            line.put("quantity", quantity);
+            line.put("price", price);
+            line.put("amount", round(quantity * price));
+            line.put("actualQuantity", actualQuantity);
+            line.put("actualPrice", actualPrice);
+            line.put("actualAmount", round(actualQuantity * actualPrice));
+            lines.add(line);
+            names.add(name);
+            if (!str(line.get("unit")).isBlank()) units.add(str(line.get("unit")));
+            quantityTotal += quantity;
+            amountTotal += quantity * price;
+        }
+        String joined = String.join("、", names);
+        row.put("items", lines);
+        row.put("materialName", joined.length() > 120 ? joined.substring(0, 120) + "…" : joined);
+        row.put("quantity", round(quantityTotal));
+        row.put("unit", units.size() == 1 ? units.iterator().next() : "批");
+        row.put("price", quantityTotal == 0 ? 0 : round(amountTotal / quantityTotal));
+        row.put("amount", round(amountTotal));
+        row.putIfAbsent("receiptStatus", "未收货");
+        row.putIfAbsent("actualQuantity", round(quantityTotal));
+        row.putIfAbsent("actualPrice", row.get("price"));
+        row.putIfAbsent("actualAmount", 0);
+        row.putIfAbsent("paidAmount", 0);
+    }
+
+    /** Applies receipt quantities/prices to a multi-line purchase and returns the received total. */
+    @SuppressWarnings("unchecked")
+    static double receiveItems(Map<String, Object> row, Object received) {
+        List<Map<String, Object>> lines = (List<Map<String, Object>>) row.get("items");
+        List<?> updates = received instanceof List<?> list ? list : List.of();
+        double quantityTotal = 0, total = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            Map<String, Object> line = lines.get(i);
+            if (i < updates.size() && updates.get(i) instanceof Map<?, ?> update) {
+                if (update.get("actualQuantity") != null) line.put("actualQuantity", number(update.get("actualQuantity")));
+                if (update.get("actualPrice") != null) line.put("actualPrice", number(update.get("actualPrice")));
+            }
+            double quantity = number(line.get("actualQuantity"));
+            double price = number(line.get("actualPrice"));
+            if (!Double.isFinite(quantity * price) || quantity < 0 || price < 0) {
+                throw new IllegalArgumentException("物资清单第 " + (i + 1) + " 行收货数量和价格必须有效");
+            }
+            line.put("actualAmount", round(quantity * price));
+            quantityTotal += quantity;
+            total += quantity * price;
+        }
+        if (total <= 0) throw new IllegalArgumentException("收货总价必须大于 0");
+        row.put("actualQuantity", round(quantityTotal));
+        row.put("actualPrice", quantityTotal == 0 ? 0 : round(total / quantityTotal));
+        row.put("actualAmount", round(total));
+        return round(total);
+    }
+
+    /** Purchase orders a material payment settles: purchaseIds (结算多张收货单) or the legacy single purchaseId. */
+    static List<String> purchaseIds(Map<String, Object> row) {
+        List<String> ids = new ArrayList<>();
+        if (row.get("purchaseIds") instanceof List<?> list) {
+            for (Object id : list) if (!str(id).isBlank() && !ids.contains(str(id))) ids.add(str(id));
+        }
+        if (ids.isEmpty() && !str(row.get("purchaseId")).isBlank()) ids.add(str(row.get("purchaseId")));
+        return ids;
+    }
+
     static void applyProjectLocation(BusinessService store, String module, Map<String, Object> row) {
         if (!"projectLocations".equals(module)) return;
         Map<String, Object> project = store.mutable("organizations", str(row.get("projectId")));
@@ -93,20 +188,40 @@ final class BusinessRules {
         String accountId = str(row.get("accountId"));
         if (!accountId.isEmpty()) requireSameProject(row, store.find("accounts", accountId), "共管账户");
         if ("materialPayments".equals(module)) {
-            String purchaseId = str(row.get("purchaseId"));
-            if (purchaseId.isEmpty()) throw new IllegalArgumentException("物资付款必须关联采购订单和收货单");
-            Map<String, Object> purchase = store.find("purchases", purchaseId);
-            requireSameProject(row, purchase, "采购订单");
-            if (!"已收货".equals(str(purchase.get("receiptStatus")))) {
-                throw new IllegalArgumentException("关联采购订单尚未收货，禁止提交付款");
+            List<String> ids = purchaseIds(row);
+            if (ids.isEmpty()) throw new IllegalArgumentException("物资付款必须关联采购订单和收货单");
+            Map<String, Object> purchase = null;
+            double available = 0, receiptTotal = 0;
+            List<String> orderNos = new ArrayList<>(), receiptNos = new ArrayList<>(), dates = new ArrayList<>();
+            for (String id : ids) {
+                Map<String, Object> current = store.find("purchases", id);
+                requireSameProject(row, current, "采购订单");
+                if (!"已收货".equals(str(current.get("receiptStatus")))) {
+                    throw new IllegalArgumentException("关联采购订单 " + str(current.get("orderNo")) + " 尚未收货，禁止提交付款");
+                }
+                if (purchase != null && !str(purchase.get("supplierId")).equals(str(current.get("supplierId")))) {
+                    throw new IllegalArgumentException("同一付款单只能结算同一供应商的收货单");
+                }
+                if (purchase == null) purchase = current;
+                available += number(current.get("actualAmount")) - number(current.get("paidAmount"));
+                receiptTotal += number(current.get("actualAmount"));
+                orderNos.add(str(current.get("orderNo")));
+                if (!str(current.get("receiptNo")).isBlank()) receiptNos.add(str(current.get("receiptNo")));
+                String date = str(current.get("purchaseDate")).isBlank() ? str(current.get("receivedAt")) : str(current.get("purchaseDate"));
+                if (date.length() >= 10) dates.add(date.substring(0, 10));
             }
-            double available = number(purchase.get("actualAmount")) - number(purchase.get("paidAmount"));
             if (amount > available + 0.001) {
                 throw new IllegalArgumentException("付款金额超过订单未付余额，当前最多可付 " + round(available) + " 元");
             }
-            row.put("orderNo", purchase.get("orderNo"));
-            row.put("receiptNo", purchase.get("receiptNo"));
+            dates.sort(String::compareTo);
+            row.put("purchaseId", ids.get(0));
+            if (ids.size() > 1) row.put("purchaseIds", ids); else row.remove("purchaseIds");
+            row.put("orderNo", String.join("、", orderNos));
+            row.put("receiptNo", String.join("、", receiptNos));
             row.put("supplierId", purchase.get("supplierId"));
+            row.put("receiptTotal", round(receiptTotal));
+            if (str(row.get("receiptStart")).isBlank() && !dates.isEmpty()) row.put("receiptStart", dates.get(0));
+            if (str(row.get("receiptEnd")).isBlank() && !dates.isEmpty()) row.put("receiptEnd", dates.get(dates.size() - 1));
             String month = str(row.getOrDefault("month", YearMonth.now().toString()));
             String category = str(purchase.get("category"));
             double revenue = 0;
@@ -142,9 +257,32 @@ final class BusinessRules {
     static void onPaymentApproved(BusinessService store, String module, Map<String, Object> row) {
         String accountId = str(row.get("accountId"));
         Map<String, Object> account = accountId.isEmpty() ? null : store.mutable("accounts", accountId);
-        Map<String, Object> purchase = "materialPayments".equals(module)
-                ? store.mutable("purchases", str(row.get("purchaseId"))) : null;
-        settlePayment(row, account, purchase);
+        List<String> ids = "materialPayments".equals(module) ? purchaseIds(row) : List.of();
+        if (ids.size() <= 1) {
+            Map<String, Object> purchase = ids.isEmpty() ? null : store.mutable("purchases", ids.get(0));
+            settlePayment(row, account, purchase);
+            return;
+        }
+        // 结算多张收货单：按收货单顺序分摊付款金额，先全部校验再写入。
+        BigDecimal remaining = money(row.get("amount"));
+        List<Map<String, Object>> purchases = new ArrayList<>();
+        List<BigDecimal> allocations = new ArrayList<>();
+        for (String id : ids) {
+            Map<String, Object> purchase = store.mutable("purchases", id);
+            requireSameProject(row, purchase, "采购订单");
+            if (!"已收货".equals(str(purchase.get("receiptStatus")))) throw new IllegalStateException("关联采购订单尚未收货");
+            BigDecimal open = money(purchase.get("actualAmount")).subtract(money(purchase.get("paidAmount"))).max(BigDecimal.ZERO);
+            BigDecimal take = open.min(remaining);
+            purchases.add(purchase);
+            allocations.add(take);
+            remaining = remaining.subtract(take);
+        }
+        if (remaining.signum() > 0) throw new IllegalStateException("订单未付余额已变化，当前付款不能完成");
+        settlePayment(row, account, null);
+        for (int i = 0; i < purchases.size(); i++) {
+            Map<String, Object> purchase = purchases.get(i);
+            purchase.put("paidAmount", money(purchase.get("paidAmount")).add(allocations.get(i)).doubleValue());
+        }
     }
 
     static void settlePayment(Map<String, Object> payment, Map<String, Object> account, Map<String, Object> purchase) {

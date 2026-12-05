@@ -47,7 +47,7 @@ public final class App {
                 businessService.close();
             }, "wuye-shutdown"));
             server.start();
-            LOGGER.info("中建三局三公司后勤物业管理系统已启动");
+            LOGGER.info("项目物业管理系统已启动");
             LOGGER.info("访问地址 http://localhost:{}", server.getAddress().getPort());
         } catch (IOException | RuntimeException e) {
             executor.shutdownNow();

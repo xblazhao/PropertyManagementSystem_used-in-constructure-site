@@ -13,9 +13,9 @@ final class SeedData {
     private SeedData() {}
 
     static void seed(Map<String, List<Map<String, Object>>> tables) {
-        add(tables, "organizations", row("id", "C001", "name", "中建三局三公司", "type", "公司", "parentName", "—", "branch", "公司总部", "manager", "周明", "phone", "13800000001", "status", "启用"));
-        add(tables, "organizations", row("id", "B001", "name", "华东经理部", "type", "分公司", "parentName", "中建三局三公司", "branch", "华东经理部", "manager", "李强", "phone", "13800000002", "status", "启用"));
-        add(tables, "organizations", row("id", "B002", "name", "华中分公司", "type", "分公司", "parentName", "中建三局三公司", "branch", "华中分公司", "manager", "王敏", "phone", "13800000003", "status", "启用"));
+        add(tables, "organizations", row("id", "C001", "name", "公司总部", "type", "公司", "parentName", "—", "branch", "公司总部", "manager", "周明", "phone", "13800000001", "status", "启用"));
+        add(tables, "organizations", row("id", "B001", "name", "华东经理部", "type", "分公司", "parentName", "公司总部", "branch", "华东经理部", "manager", "李强", "phone", "13800000002", "status", "启用"));
+        add(tables, "organizations", row("id", "B002", "name", "华中分公司", "type", "分公司", "parentName", "公司总部", "branch", "华中分公司", "manager", "王敏", "phone", "13800000003", "status", "启用"));
         add(tables, "organizations", row("id", "P001", "name", "绍兴民生医药项目", "projectCode", "XM-HD-2026-001", "type", "项目", "parentName", "华东经理部", "branch", "华东经理部", "scale", "大型", "manager", "陈建国", "phone", "13800000011", "longitude", 120.5821, "latitude", 30.0503, "radius", 800, "mode", "新模式", "status", "启用"));
         add(tables, "organizations", row("id", "P002", "name", "武汉光谷中心项目", "projectCode", "XM-HZ-2026-002", "type", "项目", "parentName", "华中分公司", "branch", "华中分公司", "scale", "特大型", "manager", "刘洋", "phone", "13800000012", "longitude", 114.4055, "latitude", 30.5058, "radius", 800, "mode", "新模式", "status", "启用"));
         add(tables, "organizations", row("id", "P003", "name", "北京大兴临空项目", "projectCode", "XM-BJ-2026-003", "type", "项目", "parentName", "北京分公司", "branch", "北京分公司", "scale", "中型", "manager", "赵磊", "phone", "13800000013", "longitude", 116.3412, "latitude", 39.5267, "radius", 600, "mode", "老模式", "status", "启用"));
@@ -90,7 +90,7 @@ final class SeedData {
         add(tables, "projectLocations", row("id", "LOC01", "projectId", "P001", "name", "绍兴项目生活区", "longitude", 120.5821, "latitude", 30.0503, "radius", 800, "address", "浙江省绍兴市越城区项目生活区", "status", "启用"));
         add(tables, "qualityChecks", row("id", "QC01", "projectId", "P001", "billNo", "PZ202610300001", "period", "2026-10", "area", "工人生活区", "inspectionScore", 94, "surveyScore", 90, "totalScore", 92.8, "issueDescription", "个别区域垃圾分类标识不清", "responsibleDepartment", "物业部", "rectificationDeadline", "2026-11-05", "reviewResult", "已整改复查", "status", "已审批"));
         add(tables, "profitDistributions", row("id", "PD01", "projectId", "P001", "billNo", "SP202611050001", "month", "2026-10", "income", 110600, "cost", 78500, "profit", 32100, "companyRatio", 40, "distributionAmount", 12840, "status", "已审批"));
-        add(tables, "library", row("id", "LIB01", "title", "中建三局三公司项目后勤物业管理指南", "category", "制度文件", "projectId", "", "version", "V1.0", "publishDate", "2026-01-01", "keywords", "后勤 物业 指南 分包 采购", "content", "涵盖资源、策划、运营、绩效及分包收费等项目后勤物业管理要求。", "visibility", "全员可见", "createdBy", "manager", "createdName", "管理员"));
+        add(tables, "library", row("id", "LIB01", "title", "项目物业管理指南", "category", "制度文件", "projectId", "", "version", "V1.0", "publishDate", "2026-01-01", "keywords", "后勤 物业 指南 分包 采购", "content", "涵盖资源、策划、运营、绩效及分包收费等项目后勤物业管理要求。", "visibility", "全员可见", "createdBy", "manager", "createdName", "管理员"));
         add(tables, "library", row("id", "LIB02", "title", "项目后勤物业管理平台培训（面向专班）", "category", "培训资料", "projectId", "", "version", "2025.06", "publishDate", "2025-06-01", "keywords", "培训 采购 收货 付款 数据看板", "content", "采购申请→项目书记审批→供应商接单→收货验收→入库登记→付款审批→库存盘点→成本核算。", "visibility", "全员可见", "createdBy", "manager", "createdName", "管理员"));
 
         add(tables, "permissionLibrary", row("id", "PER01", "code", "business:read", "name", "业务数据查看", "type", "菜单权限", "description", "查看所属权限范围内的业务台账"));

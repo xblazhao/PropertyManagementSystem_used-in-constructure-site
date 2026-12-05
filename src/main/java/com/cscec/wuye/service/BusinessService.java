@@ -153,14 +153,15 @@ public final class BusinessService {
                 : organizations.stream().map(row -> fields(row, "id", "name", "type", "parentId", "parentName", "branch", "companyName")).toList();
         result.put("organizations", directory);
         result.put("projects", directory.stream().filter(row -> OrganizationAccess.PROJECT.equals(row.get("type"))).toList());
-        result.put("suppliers", references("materialSuppliers", user, modules, Set.of("purchases", "supplierMatches", "materialPrices"), "id", "name"));
+        result.put("suppliers", references("materialSuppliers", user, modules, Set.of("purchases", "supplierMatches", "materialPrices"), "id", "name", "contact", "phone"));
         result.put("employees", references("employees", user, modules,
                 Set.of("salaryPayments", "bonusRequests", "attendance", "attendanceCorrections", "leaves", "attendanceStats"),
                 "id", "name", "projectId", "employmentStatus").stream()
                 .filter(row -> !"离职".equals(str(row.get("employmentStatus")))).toList());
         result.put("accounts", references("accounts", user, modules, PAYMENT_MODULES, "id", "accountName", "projectId"));
         result.put("purchases", references("purchases", user, modules, Set.of("materialPayments"),
-                "id", "orderNo", "materialName", "projectId", "receiptStatus"));
+                "id", "orderNo", "materialName", "projectId", "receiptStatus", "supplierId", "category",
+                "purchaseDate", "receiptNo", "actualAmount", "paidAmount"));
         if (isAdmin(user)) {
             result.put("grantableModules", GRANTABLE_MODULES);
             result.put("roleDirectory", table("roles").stream().map(row -> fields(row, "id", "name", "status", "roleCode", "organizationType", "modules")).toList());
@@ -232,17 +233,43 @@ public final class BusinessService {
                 .filter(row -> projectId.isEmpty() || projectId.equals(str(row.get("projectId"))))
                 .filter(row -> status.isEmpty() || status.equals(str(row.get("status"))))
                 .filter(row -> month.isEmpty() || BusinessRules.month(row).startsWith(month))
-                .filter(row -> filter.fields().entrySet().stream().allMatch(entry -> {
-                    String value = str(row.get(entry.getKey()));
-                    return Set.of("name", "username", "phone").contains(entry.getKey())
-                            ? value.toLowerCase(Locale.ROOT).contains(entry.getValue().toLowerCase(Locale.ROOT))
-                            : value.equals(entry.getValue());
-                }))
+                .filter(row -> filter.fields().entrySet().stream().allMatch(entry -> fieldMatches(row, entry.getKey(), entry.getValue())))
                 .filter(row -> keyword.isEmpty() || row.entrySet().stream()
                         .filter(entry -> !Set.of("passwordHash", "filePath", "fileContent").contains(entry.getKey()))
                         .anyMatch(entry -> str(entry.getValue()).toLowerCase(Locale.ROOT).contains(keyword)))
-                .sorted(Comparator.comparing((Map<String, Object> row) -> str(row.get("createdAt"))).reversed())
+                .sorted(sortOrder(str(filter.fields().get("sort"))))
                 .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    static boolean fieldMatches(Map<String, Object> row, String key, String expected) {
+        if ("sort".equals(key)) return true;
+        int split = key.indexOf('_');
+        String op = split > 0 ? key.substring(0, split) : "";
+        String field = split > 0 ? key.substring(split + 1) : key;
+        String value = str(row.get(field));
+        return switch (op) {
+            case "eq" -> value.equals(expected);
+            case "like" -> value.toLowerCase(Locale.ROOT).contains(expected.toLowerCase(Locale.ROOT));
+            case "from" -> !value.isEmpty() && value.compareTo(expected) >= 0;
+            case "to" -> !value.isEmpty() && value.substring(0, Math.min(value.length(), expected.length())).compareTo(expected) <= 0;
+            case "in" -> Set.of(expected.split(",")).contains(value);
+            default -> Set.of("name", "username", "phone").contains(key)
+                    ? value.toLowerCase(Locale.ROOT).contains(expected.toLowerCase(Locale.ROOT))
+                    : value.equals(expected);
+        };
+    }
+
+    /** sort = "field:asc" or "field:desc"; defaults to newest first. Numeric values compare numerically. */
+    static Comparator<Map<String, Object>> sortOrder(String sort) {
+        Comparator<Map<String, Object>> newest = Comparator.comparing((Map<String, Object> row) -> str(row.get("createdAt"))).reversed();
+        if (sort.isBlank() || !sort.matches("[A-Za-z][A-Za-z0-9]{0,63}:(asc|desc)")) return newest;
+        String field = sort.substring(0, sort.indexOf(':'));
+        Comparator<Map<String, Object>> order = (left, right) -> {
+            Object a = left.get(field), b = right.get(field);
+            if (a instanceof Number x && b instanceof Number y) return Double.compare(x.doubleValue(), y.doubleValue());
+            return str(a).compareTo(str(b));
+        };
+        return (sort.endsWith(":desc") ? order.reversed() : order).thenComparing(newest);
     }
 
     private static boolean inScope(String module, Map<String, Object> row, String home, Set<String> projects, OrganizationAccess hierarchy) {
@@ -465,14 +492,18 @@ public final class BusinessService {
         checkProject("purchases", row, user);
         if (!"已审批".equals(str(row.get("status")))) throw new IllegalStateException("采购订单审批通过后才能收货");
         if ("已收货".equals(str(row.get("receiptStatus")))) throw new IllegalStateException("该订单已完成收货，不能重复入库");
-        double quantity = number(values.get("actualQuantity"));
-        double price = number(values.get("actualPrice"));
-        if (!Double.isFinite(quantity * price) || quantity <= 0 || price < 0) {
-            throw new IllegalArgumentException("实收数量和价格必须有效");
+        if (row.get("items") instanceof List<?> items && !items.isEmpty()) {
+            BusinessRules.receiveItems(row, values.get("items"));
+        } else {
+            double quantity = number(values.get("actualQuantity"));
+            double price = number(values.get("actualPrice"));
+            if (!Double.isFinite(quantity * price) || quantity <= 0 || price < 0) {
+                throw new IllegalArgumentException("实收数量和价格必须有效");
+            }
+            row.put("actualQuantity", quantity);
+            row.put("actualPrice", price);
+            row.put("actualAmount", BusinessRules.round(quantity * price));
         }
-        row.put("actualQuantity", quantity);
-        row.put("actualPrice", price);
-        row.put("actualAmount", BusinessRules.round(quantity * price));
         row.put("receiptStatus", "已收货");
         row.put("receiptNo", nextBill("receipts"));
         row.put("receivedAt", now());
@@ -547,11 +578,22 @@ public final class BusinessService {
     }
 
     public synchronized Map<String, Object> file(String id, Map<String, Object> user) {
-        checkAccess("library", user, false);
-        Map<String, Object> row = new LinkedHashMap<>(mutable("library", id));
-        checkProject("library", row, user);
-        if (row.get("filePath") == null) throw new NoSuchElementException("文件不存在");
-        return row;
+        return file("library", id, "file", user);
+    }
+
+    /** Attachment of any business record: kind "file" (附件/单据) or "photo" (照片). */
+    public synchronized Map<String, Object> file(String module, String id, String kind, Map<String, Object> user) {
+        checkModule(module);
+        checkAccess(module, user, false);
+        Map<String, Object> row = new LinkedHashMap<>(mutable(storageModule(module), id));
+        checkProject(module, row, user);
+        boolean photo = "photo".equals(kind);
+        Object path = row.get(photo ? "photoPath" : "filePath");
+        if (path == null) throw new NoSuchElementException("文件不存在");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("filePath", path);
+        result.put("fileName", row.get(photo ? "photoName" : "fileName"));
+        return result;
     }
 
     private void handleFile(Map<String, Object> row) throws IOException {

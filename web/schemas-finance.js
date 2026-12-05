@@ -2,7 +2,14 @@
   const C = window.WuyeConfig, { f, project, month, date, money, remark } = C, D = C.define;
   const { select, auto, text, area, file, categories, paymentModules } = C.runtime;
   const paymentBase = () => [auto('billNo', '付款申请单号'), f('accountId', '共管账户', 'account', { required: true }), month(), money('amount', '付款金额', true), f('paymentDate', '申请付款日期', 'date', { required: true }), area('reason', '付款事由', true), file('file', '付款附件', true), remark];
-  D('materialPayments', '物资付款', [f('purchaseId', '关联采购/收货单', 'purchase', { required: true }), auto('orderNo', '采购订单号'), auto('receiptNo', '收货单号'), auto('paymentCap', '当月支付上限', true), ...paymentBase()], { workflow: true, help: '必须关联已收货订单；付款额不得超过订单未付余额及当月营收对应支付上限。审批链：项目书记→项目经理→分公司后勤负责人→公司物业专班。' });
+  D('materialPayments', '物资付款', [f('purchaseIds', '结算收货单', 'purchaseMulti', { required: true, list: false }), auto('orderNo', '采购订单号'), auto('receiptNo', '收货单号'), auto('supplierId', '供应商'), f('receiptStart', '收货开始日期', 'date'), f('receiptEnd', '收货结束日期', 'date'), auto('receiptTotal', '收货总价', true), auto('paymentCap', '当月支付上限', true), ...paymentBase()], {
+    workflow: true, importable: true, flowChange: true, linkColumn: 'billNo', viewOnlyAction: true,
+    columns: ['billNo', 'branch', 'projectId', 'supplierId', 'receiptRange', 'receiptTotal', 'amount', 'paymentStatus'],
+    sum: ['receiptTotal', 'amount'],
+    filters: [text('billNo', '付款单编号'), f('branch', '分公司', 'branch'), f('projectId', '项目', 'project'), f('supplierId', '供应商', 'supplier'),
+      f('paymentStatus', '付款状态', 'paymentStatus', { any: '不限' }), f('receiptStart', '收货开始时间', 'dateRange'), f('receiptEnd', '收货结束时间', 'dateRange')],
+    help: '在采购收货中选择同一供应商的已收货单据点击“结算”生成付款单；付款额不得超过收货单未付余额及当月营收对应支付上限。审批链：项目书记→项目经理→分公司后勤负责人→公司物业专班。'
+  });
   D('salaryPayments', '工资付款', [f('employeeId', '工勤人员', 'employee', { required: true }), ...paymentBase()], { workflow: true, help: '工资付款关联工勤人员及月份，按合同人工成本上限审核。' });
   D('utilityPayments', '水电费付款', [text('payee', '收款单位', true), f('usageAmount', '水电用量', 'number'), ...paymentBase()], { workflow: true });
   D('wastePayments', '垃圾清运费付款', [text('payee', '服务单位', true), text('serviceRecord', '清运记录编号'), ...paymentBase()], { workflow: true });

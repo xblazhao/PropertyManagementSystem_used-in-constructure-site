@@ -90,13 +90,65 @@
   const isStatusValue = value => statusType(value) !== 'info' || ['草稿', '未提交', '争议审议中'].includes(value);
 
   const iconMap = {
-    todo: 'List', dashboard: 'DataAnalysis', quality: 'Medal', project: 'OfficeBuilding', resource: 'Goods',
-    plan: 'Notebook', people: 'UserFilled', attendance: 'Calendar', assessment: 'Trophy', operation: 'Shop',
-    summary: 'PieChart', account: 'Wallet', purchase: 'ShoppingCart', money: 'Money', revenue: 'TrendCharts',
-    receivable: 'CreditCard', subcontract: 'Box', ci: 'DataLine', security: 'Lock', contract: 'Document',
-    library: 'Files', system: 'Setting', users: 'Avatar', permission: 'Key', workflow: 'Connection'
+    todo: 'Finished', dashboard: 'TrendCharts', quality: 'Sunny', project: 'Share', resource: 'Box',
+    plan: 'Opportunity', people: 'UserFilled', attendance: 'Calendar', assessment: 'Trophy', operation: 'OfficeBuilding',
+    summary: 'TrendCharts', account: 'CreditCard', purchase: 'ShoppingCart', money: 'Money', revenue: 'DataLine',
+    receivable: 'Wallet', subcontract: 'Avatar', ci: 'Postcard', security: 'Lock', contract: 'Document',
+    library: 'FolderOpened', system: 'Tools', users: 'User', permission: 'Key', workflow: 'Connection',
+    purchases: 'Van', stocktakes: 'Notebook', materialPayments: 'Tickets', salaryPayments: 'Coin',
+    utilityPayments: 'Odometer', wastePayments: 'Delete', miscPayments: 'MoreFilled', bonusRequests: 'Present',
+    cashierPayments: 'Monitor', propertyAssessments: 'Money', profitDistributions: 'Download',
+    accounts: 'CreditCard', operationSummary: 'DataAnalysis'
   };
-  const iconComponent = name => iconMap[name] || 'Document';
+  const iconComponent = (name, key) => iconMap[key] || iconMap[name] || 'Document';
+  const projectBranch = id => state.data.projects?.find(item => item.id === id)?.branch || '';
+  const branchNames = () => [...new Set((state.data.organizations || []).filter(row => row.type === '分公司').map(row => row.name)
+    .concat((state.data.projects || []).map(row => row.branch)).filter(Boolean))];
+
+  // 分页条：« 页码 » 跳转到第 [ ] 页 [跳转] 每页 [20] 条 共 N 条 [排序]
+  const PagerBar = {
+    name: 'PagerBar',
+    props: { total: { type: Number, default: 0 }, page: { type: Number, default: 1 }, size: { type: Number, default: 20 },
+      sort: { type: String, default: '' }, sortOptions: { type: Array, default: () => [] }, sortPlaceholder: { type: String, default: '选择排序字段' } },
+    emits: ['update:page', 'update:size', 'update:sort', 'change'],
+    setup(props, { emit }) {
+      const jump = ref(props.page);
+      watch(() => props.page, value => { jump.value = value; });
+      const pages = computed(() => Math.max(1, Math.ceil(props.total / props.size)));
+      const visible = computed(() => {
+        const start = Math.max(1, Math.min(props.page - 2, pages.value - 4));
+        return Array.from({ length: Math.min(5, pages.value) }, (_, index) => start + index);
+      });
+      const go = target => {
+        const next = Math.min(pages.value, Math.max(1, Number(target) || 1));
+        jump.value = next;
+        if (next !== props.page) { emit('update:page', next); emit('change'); }
+      };
+      const changeSize = value => { emit('update:size', Number(value)); emit('update:page', 1); emit('change'); };
+      const changeSort = value => { emit('update:sort', value || ''); emit('update:page', 1); emit('change'); };
+      return { jump, pages, visible, go, changeSize, changeSort };
+    },
+    template: `
+      <div class="pager-bar">
+        <button type="button" class="pager-box" :disabled="page <= 1" aria-label="上一页" @click="go(page - 1)">«</button>
+        <button v-for="number in visible" :key="number" type="button" class="pager-box" :class="{ active: number === page }" @click="go(number)">{{ number }}</button>
+        <button type="button" class="pager-box" :disabled="page >= pages" aria-label="下一页" @click="go(page + 1)">»</button>
+        <span class="pager-text">跳转到第</span>
+        <input v-model="jump" class="pager-input" type="number" min="1" :max="pages" aria-label="跳转页码" @keyup.enter="go(jump)">
+        <span class="pager-text">页</span>
+        <button type="button" class="pager-jump" @click="go(jump)">跳转</button>
+        <span class="pager-text">每页</span>
+        <select class="pager-size" :value="size" aria-label="每页条数" @change="changeSize($event.target.value)">
+          <option v-for="option in [10, 20, 50, 100]" :key="option" :value="option">{{ option }}</option>
+        </select>
+        <span class="pager-text">条</span>
+        <span class="pager-text">共 {{ total }} 条</span>
+        <el-select v-if="sortOptions.length" :model-value="sort || undefined" class="pager-sort" :placeholder="sortPlaceholder" clearable @change="changeSort">
+          <el-option v-for="option in sortOptions" :key="option.value" :label="option.label" :value="option.value" />
+        </el-select>
+      </div>
+    `
+  };
 
   const findMenu = key => {
     let found = null;
@@ -202,12 +254,12 @@
     setup(props) {
       return () => props.entry.children ? Vue.h(Vue.resolveComponent('el-sub-menu'), { index: props.entry.key || props.entry.title }, {
         title: () => [
-          Vue.h(Vue.resolveComponent(iconComponent(props.entry.icon)), { style: { width: '15px', height: '15px' } }),
+          Vue.h(Vue.resolveComponent("el-icon"), { class: "menu-icon" }, () => Vue.h(Vue.resolveComponent(iconComponent(props.entry.icon, props.entry.key)))),
           Vue.h('span', { class: 'menu-label' }, props.entry.title)
         ],
         default: () => props.entry.children.map(child => Vue.h(NavItem, { entry: child }))
       }) : Vue.h(Vue.resolveComponent('el-menu-item'), { index: props.entry.key }, () => [
-        Vue.h(Vue.resolveComponent(iconComponent(props.entry.icon)), { style: { width: '15px', height: '15px' } }),
+        Vue.h(Vue.resolveComponent("el-icon"), { class: "menu-icon" }, () => Vue.h(Vue.resolveComponent(iconComponent(props.entry.icon, props.entry.key)))),
         Vue.h('span', { class: 'menu-label' }, props.entry.title),
         props.entry.key === 'todo' && state.data.unread ? Vue.h('span', { class: 'menu-badge' }, state.data.unread) : null
       ]);
@@ -237,6 +289,22 @@
     `
   };
 
+  // 单据详情：只读表单 + 物资清单 + 照片 + 审批记录，底部 打印 / 返回（审核时含 通过 / 驳回）。
+  const legacyItems = row => Array.isArray(row?.items) && row.items.length ? row.items
+    : row?.materialName ? [{ category: row.category || '其他', materialName: row.materialName, spec: '', unit: row.unit, quantity: row.quantity, price: row.price,
+      actualQuantity: row.receiptStatus === '已收货' ? row.actualQuantity : row.quantity, actualPrice: row.receiptStatus === '已收货' ? row.actualPrice : row.price }] : [];
+  const lineTotal = line => Math.round(num(line.actualQuantity ?? line.quantity) * num(line.actualPrice ?? line.price) * 100) / 100;
+  const fileUrl = (module, id, kind) => `/api/file?module=${encodeURIComponent(module)}&id=${encodeURIComponent(id)}&kind=${kind}`;
+  const downloadAttachment = async (module, id, kind, name) => {
+    try {
+      const file = await api(fileUrl(module, id, kind), { responseType: 'blob' });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url; link.download = name || '附件'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { ElMessage.error(error.message); }
+  };
+
   const WorkflowDetail = {
     name: 'WorkflowDetail',
     props: { module: { type: String, required: true }, recordId: { type: String, required: true }, approvalId: { type: String, default: '' }, editable: { type: Boolean, default: false }, snapshot: { type: Object, default: null } },
@@ -247,13 +315,17 @@
       const schema = computed(() => C.schemas[props.module] || { title: props.module, fields: [] });
       const record = computed(() => props.snapshot || detail.value.record || {});
       const documentStatus = computed(() => (props.approvalId && detail.value.instance?.status) || record.value.status);
-      const fields = computed(() => schema.value.fields.filter(field => field.type !== 'password' && field.type !== 'file'));
-      const attachmentNames = computed(() => [record.value.fileName, record.value.photoName].filter(Boolean));
-      const purchase = computed(() => {
-        if (props.module === 'purchases') return record.value;
-        if (props.module === 'materialPayments') return state.data.purchases?.find(row => row.id === record.value.purchaseId);
-        return null;
+      const mainFields = computed(() => schema.value.fields.filter(field => !field.section && !['password', 'file', 'items', 'purchaseMulti', 'moduleSelection'].includes(field.type)
+        && !(field.auto && record.value[field.key] == null) && !(props.module === 'purchases' && ['materialName', 'amount', 'actualAmount', 'paidAmount', 'receiptNo', 'receiptStatus'].includes(field.key))));
+      const fileFields = computed(() => schema.value.fields.filter(field => field.type === 'file'));
+      const items = computed(() => props.module === 'purchases' ? legacyItems(record.value) : []);
+      const itemsTotal = computed(() => items.value.reduce((sum, line) => sum + lineTotal(line), 0));
+      const linkedPurchases = computed(() => {
+        if (props.module !== 'materialPayments') return [];
+        const ids = Array.isArray(record.value.purchaseIds) && record.value.purchaseIds.length ? record.value.purchaseIds : [record.value.purchaseId].filter(Boolean);
+        return ids.map(id => state.data.purchases?.find(row => row.id === id) || { id, orderNo: id });
       });
+      const attachmentName = field => record.value[field.key === 'photos' ? 'photoName' : 'fileName'];
       const load = async () => {
         if (props.snapshot) return;
         loading.value = true;
@@ -263,17 +335,14 @@
         catch (error) { ElMessage.error(error.message); }
         finally { loading.value = false; }
       };
-      const taskRows = computed(() => {
-        const tasks = detail.value.tasks || [];
-        if (tasks.length) return tasks;
-        return [
-          { nodeOrder: 0, nodeName: '发起', assigneeName: record.value.createdName || detail.value.instance?.initiatorName || '', receivedAt: record.value.createdAt || '', approvedByName: record.value.createdName || '', approvedAt: record.value.createdAt || '', status: record.value.createdAt ? '已通过' : '未开始', comment: '保存草稿' },
-          ...(detail.value.nodes || []).map(node => ({ nodeOrder: node.order, nodeName: node.name, status: '未开始' }))
+      const taskRows = computed(() => detail.value.tasks || []);
+      const diagramNodes = computed(() => {
+        const rows = taskRows.value.length ? taskRows.value : [
+          { nodeName: '发起', assigneeName: record.value.createdName || '', status: record.value.createdAt ? '已通过' : '' },
+          ...(detail.value.nodes || []).map(node => ({ nodeName: node.name, status: '' }))
         ];
+        return detail.value.instance?.status === '已通过' ? [...rows, { nodeName: '流程完成', status: '已通过' }] : rows;
       });
-      const diagramNodes = computed(() => detail.value.instance?.status === '已通过'
-        ? [...taskRows.value, { nodeName: '流程完成', status: '已通过' }]
-        : taskRows.value);
       const review = async action => {
         if (action === 'reject' && !comment.value.trim()) return ElMessage.warning('驳回时请填写审批意见');
         acting.value = true;
@@ -290,57 +359,96 @@
         window.print();
         setTimeout(() => document.body.classList.remove('print-workflow'), 300);
       };
-      const close = () => emit('close');
+      const isLocked = field => field.auto || field.readonly || ['billNo', 'orderNo'].includes(field.key);
+      const fieldValue = field => {
+        if (props.module === 'purchases' && field.key === 'projectId') return '';
+        return displayText(record.value, field);
+      };
       onMounted(load);
-      return { flowVisible, loading, acting, detail, comment, schema, record, documentStatus, fields, attachmentNames, purchase, taskRows, diagramNodes, review, print, close, displayText, money, statusType };
+      return { flowVisible, loading, acting, detail, comment, schema, record, documentStatus, mainFields, fileFields, items, itemsTotal,
+        linkedPurchases, attachmentName, taskRows, diagramNodes, review, print, close: () => emit('close'), displayText, money, statusType,
+        lineTotal, isLocked, fieldValue, projectName, projectBranch, relationName, downloadAttachment, num };
     },
     template: `
       <article class="workspace-document" v-loading="loading">
-        <header class="document-header">
-          <el-button text class="back-button" @click="close"><el-icon><ArrowLeft /></el-icon>返回</el-button>
-          <div><h2>{{ editable ? '审核' : '查看' }}{{ schema.title }}</h2><span v-if="record.billNo || record.orderNo" class="document-number">{{ record.billNo || record.orderNo }}</span></div>
-          <el-tag v-if="documentStatus" :type="statusType(documentStatus)" effect="light">{{ documentStatus }}</el-tag>
-          <el-button class="document-print" @click="print" :disabled="!record.id"><el-icon><Printer /></el-icon>打印</el-button>
-        </header>
         <div v-if="record.id" class="workflow-print-area document-body">
-          <div class="workflow-section-title">业务信息</div>
-          <div class="detail-grid">
-            <div v-for="field in fields" :key="field.key" class="detail-item" :class="{ 'full-field': field.full || field.type === 'textarea' }">
-              <label>{{ field.label }}</label><span>{{ displayText(record, field) }}</span>
+          <div class="section-bar">{{ schema.sectionTitle || '基本信息' }}<el-tag v-if="documentStatus" :type="statusType(documentStatus)" size="small" class="section-status">{{ documentStatus }}</el-tag></div>
+          <div class="ro-grid">
+            <div v-for="field in mainFields" :key="field.key" class="ro-item" :class="{ 'full-field': field.full || field.type === 'textarea' }">
+              <label :class="{ required: field.required }">{{ field.label }}:</label>
+              <div v-if="field.key === 'projectId'" class="ro-pair">
+                <div class="ro-value select">{{ projectBranch(record.projectId) || '—' }}</div>
+                <div class="ro-value select">{{ projectName(record.projectId) }}</div>
+              </div>
+              <div v-else class="ro-value" :class="{ locked: isLocked(field), select: ['select','supplier','employee','account','organization','role','userAccount'].includes(field.type), area: field.type === 'textarea' }">{{ fieldValue(field) === '—' && field.type === 'textarea' ? '' : fieldValue(field) }}</div>
             </div>
-            <div v-if="attachmentNames.length" class="detail-item full-field"><label>附件</label><span>{{ attachmentNames.join('、') }}</span></div>
           </div>
-          <template v-if="purchase">
-            <div class="workflow-section-title">{{ module === 'purchases' ? '采购清单' : '关联采购与收货明细' }}</div>
-            <div class="document-table-scroll"><table class="purchase-lines">
-              <thead><tr><th>序号</th><th>采购分类</th><th>物资名称</th><th>单位</th><th>采购数量</th><th>采购单价</th><th>实收数量</th><th>实收单价</th><th>实收金额</th></tr></thead>
-              <tbody><tr><td>1</td><td>{{ purchase.category || '—' }}</td><td>{{ purchase.materialName || '—' }}</td><td>{{ purchase.unit || '—' }}</td><td>{{ purchase.quantity ?? '—' }}</td><td>{{ purchase.price == null ? '—' : money(purchase.price) }}</td><td>{{ purchase.receiptStatus === '已收货' ? purchase.actualQuantity : '—' }}</td><td>{{ purchase.receiptStatus === '已收货' ? money(purchase.actualPrice) : '—' }}</td><td>{{ purchase.receiptStatus === '已收货' ? money(purchase.actualAmount) : '—' }}</td></tr><tr v-if="purchase.receiptStatus === '已收货'" class="total-row"><td colspan="8">实收合计</td><td>{{ money(purchase.actualAmount) }}</td></tr></tbody>
-            </table></div>
-          </template>
+
           <template v-if="module === 'purchases'">
-            <div class="workflow-section-title">收货及附件</div>
-            <div class="receipt-grid"><div><label>收货状态</label><el-tag :type="record.receiptStatus === '已收货' ? 'success' : 'warning'" size="small">{{ record.receiptStatus || '未收货' }}</el-tag></div><div><label>收货单号</label><span>{{ record.receiptNo || '—' }}</span></div><div><label>验收备注</label><span>{{ record.receiptRemark || '—' }}</span></div><div><label>附件</label><span>{{ record.fileName || record.photoName || '暂无附件' }}</span></div></div>
+            <div class="section-bar">物资清单</div>
+            <el-table :data="items" class="enterprise-table" border show-summary :summary-method="() => ['', '合计', '', '', '', '', '', '', '', '', money(itemsTotal)]">
+              <el-table-column type="selection" width="46" />
+              <el-table-column type="index" label="序号" width="70" />
+              <el-table-column prop="category" label="物资分类" min-width="120"><template #default="{ row }">{{ row.category || '其他' }}</template></el-table-column>
+              <el-table-column prop="materialName" label="物资名称" min-width="120" />
+              <el-table-column prop="spec" label="规格型号" min-width="100" />
+              <el-table-column prop="unit" label="单位" min-width="80" />
+              <el-table-column label="采购数量" min-width="100"><template #default="{ row }">{{ money(row.quantity) }}</template></el-table-column>
+              <el-table-column label="采购单价(元)" min-width="110"><template #default="{ row }">{{ money(row.price) }}</template></el-table-column>
+              <el-table-column label="收货数量" min-width="100"><template #default="{ row }">{{ money(row.actualQuantity ?? row.quantity) }}</template></el-table-column>
+              <el-table-column label="收货价格(元)" min-width="110"><template #default="{ row }">{{ money(row.actualPrice ?? row.price) }}</template></el-table-column>
+              <el-table-column label="收货总价(元)" min-width="120"><template #default="{ row }">{{ money(lineTotal(row)) }}</template></el-table-column>
+            </el-table>
           </template>
+
+          <template v-if="module === 'materialPayments'">
+            <div class="section-bar">结算收货单</div>
+            <el-table :data="linkedPurchases" class="enterprise-table" border>
+              <el-table-column type="index" label="序号" width="70" />
+              <el-table-column prop="orderNo" label="收货单编号" min-width="170" />
+              <el-table-column label="供应商" min-width="160"><template #default="{ row }">{{ relationName('supplier', row.supplierId) || '—' }}</template></el-table-column>
+              <el-table-column prop="category" label="食堂/超市" min-width="100" />
+              <el-table-column prop="purchaseDate" label="收货日期" min-width="110" />
+              <el-table-column label="收货总价" min-width="110"><template #default="{ row }">{{ money(row.actualAmount) }}</template></el-table-column>
+              <el-table-column label="已付金额" min-width="110"><template #default="{ row }">{{ money(row.paidAmount) }}</template></el-table-column>
+            </el-table>
+          </template>
+
+          <template v-if="fileFields.length">
+            <div class="section-bar">{{ fileFields[0].section || '附件' }}</div>
+            <div class="ro-grid">
+              <div v-for="field in fileFields" :key="field.key" class="ro-item">
+                <label :class="{ required: field.required }">{{ field.label }}:</label>
+                <div class="ro-attachment">
+                  <el-button v-if="attachmentName(field)" link type="primary" @click="downloadAttachment(module, record.id, field.key === 'photos' ? 'photo' : 'file', attachmentName(field))">{{ attachmentName(field) }}</el-button>
+                  <span v-else class="file-help">{{ field.help || '暂无附件' }}</span>
+                </div>
+              </div>
+            </div>
+          </template>
+
           <template v-if="!snapshot">
-          <div class="workflow-section-title approval-title">审批记录<el-button class="flow-button" @click="flowVisible = true"><el-icon><Share /></el-icon>查看流程图</el-button></div>
-          <el-table :data="taskRows" class="enterprise-table approval-table" border aria-label="审批记录">
-            <el-table-column type="index" label="序号" width="62" />
-            <el-table-column prop="nodeName" label="流程节点" min-width="155" />
-            <el-table-column label="节点审批人" min-width="105"><template #default="{ row }">{{ row.assigneeName || '待分配' }}</template></el-table-column>
-            <el-table-column prop="receivedAt" label="接收时间" min-width="155"><template #default="{ row }">{{ row.receivedAt || '—' }}</template></el-table-column>
-            <el-table-column label="实际审批人" min-width="105"><template #default="{ row }">{{ row.approvedByName || '—' }}</template></el-table-column>
-            <el-table-column prop="approvedAt" label="审批时间" min-width="155"><template #default="{ row }">{{ row.approvedAt || '—' }}</template></el-table-column>
-            <el-table-column prop="comment" label="审批意见" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ row.comment || '—' }}</template></el-table-column>
-            <el-table-column label="审批状态" width="95"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag></template></el-table-column>
-          </el-table>
-          <el-form v-if="editable" class="approval-comment-form"><el-form-item label="审批意见"><el-input v-model="comment" type="textarea" :rows="3" placeholder="请输入审批意见，驳回时必填" /></el-form-item></el-form>
+            <div class="section-bar">审批记录</div>
+            <el-button class="flow-button outline-dark" @click="flowVisible = true"><el-icon><Share /></el-icon>查看流程图</el-button>
+            <el-table :data="taskRows" class="enterprise-table approval-table" border aria-label="审批记录">
+              <el-table-column type="index" label="序号" width="70" />
+              <el-table-column prop="nodeName" label="流程节点" min-width="150" />
+              <el-table-column label="节点审批人" min-width="110"><template #default="{ row }">{{ row.assigneeName || '待分配' }}</template></el-table-column>
+              <el-table-column label="接收时间" min-width="150"><template #default="{ row }">{{ row.receivedAt || '—' }}</template></el-table-column>
+              <el-table-column label="实际审批人" min-width="110"><template #default="{ row }">{{ row.approvedByName || '—' }}</template></el-table-column>
+              <el-table-column label="审批时间" min-width="150"><template #default="{ row }">{{ row.approvedAt || '—' }}</template></el-table-column>
+              <el-table-column label="审批意见" min-width="200" show-overflow-tooltip><template #default="{ row }">{{ row.comment || '—' }}</template></el-table-column>
+              <el-table-column label="审批状态" width="110"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag></template></el-table-column>
+            </el-table>
+            <el-form v-if="editable" class="approval-comment-form" label-width="100px"><el-form-item label="审批意见:"><el-input v-model="comment" type="textarea" :rows="3" placeholder="请输入审批意见，驳回时必填" /></el-form-item></el-form>
           </template>
         </div>
         <el-empty v-else-if="!loading" description="无法读取该单据" />
-        <footer v-if="editable && record.id" class="document-footer">
-          <el-button @click="close">返回</el-button>
-          <el-button type="danger" plain :disabled="acting" @click="review('reject')">驳回</el-button>
-          <el-button type="primary" :loading="acting" @click="review('pass')">通过</el-button>
+        <footer class="document-footer">
+          <el-button v-if="editable && record.id" type="primary" class="btn-lg" :loading="acting" @click="review('pass')">通过</el-button>
+          <el-button v-if="editable && record.id" type="danger" class="btn-lg" :disabled="acting" @click="review('reject')">驳回</el-button>
+          <el-button class="btn-print btn-lg" :disabled="!record.id" @click="print">打印</el-button>
+          <el-button class="btn-back btn-lg" @click="close">返回</el-button>
         </footer>
         <el-dialog v-model="flowVisible" :title="detail.flowName || '审批流程图'" class="diagram-dialog" width="min(620px, calc(100vw - 32px))" top="5vh" append-to-body>
           <approval-diagram :nodes="diagramNodes" />
@@ -355,27 +463,95 @@
     setup(props) {
       const schema = computed(() => C.schemas[props.schemaKey] || { fields: [] });
       const filters = reactive({});
-      const page = ref(1), size = ref(20), total = ref(0), rows = ref([]);
+      const page = ref(1), size = ref(20), total = ref(0), rows = ref([]), totals = ref({}), sort = ref('');
       const selected = ref([]);
       const dialog = reactive({ saving: false, row: null });
       const form = reactive({});
       const uploads = reactive({});
       const formRef = ref(null);
-      const adminForm = computed(() => ['organizations', 'projects', 'users', 'roles', 'positions', 'permissionSettings', 'workflowNodes'].includes(schema.value.key));
+      const flowDialog = reactive({ visible: false, nodes: [], name: '' });
       const canEdit = computed(() => !schema.value.readonly && !schema.value.summary && (!schema.value.adminWrite || isAdmin()));
       const projectOptions = computed(() => (state.data.projects || []).filter(project => {
         const scope = state.data.moduleProjects?.[props.schemaKey];
         return !scope || scope.includes(project.id);
       }));
-      const listFields = computed(() => schema.value.fields.filter(field => field.list !== false && !['textarea', 'file', 'password'].includes(field.type)).slice(0, 13));
-      const editableFields = computed(() => {
-        const fields = schema.value.fields.filter(field => !field.auto && (!field.readonly || schema.value.editOnly));
-        if (!isAdmin() && schema.value.noProject && !schema.value.readonly && !schema.value.adminWrite && !schema.value.summary && projectOptions.value.length > 1) {
-          return [C.project(), ...fields];
-        }
-        return fields;
+      const showProjectFilter = computed(() => isAdmin() || projectOptions.value.length > 1);
+
+      // ---------- 筛选条件 ----------
+      const filterFields = computed(() => schema.value.filters || [
+        { key: 'keyword', label: '关联信息', type: 'keyword' },
+        ...(showProjectFilter.value ? [{ key: 'projectId', label: '所属项目', type: 'project' }] : []),
+        ...(schema.value.summary ? [] : [{ key: 'status', label: '状态', type: 'select', options: ['草稿', '待审批', '已审批', '已驳回', '启用', '停用', '已确认', '在建'].map(value => ({ value, label: value })) }]),
+        { key: 'month', label: '所属月份', type: 'month' }
+      ]);
+      const resetState = () => {
+        Object.keys(filters).forEach(key => delete filters[key]);
+        filterFields.value.forEach(field => { filters[field.key] = field.type === 'dateRange' ? ['', ''] : ''; });
+        page.value = 1; selected.value = []; sort.value = '';
+      };
+      const recordParams = () => {
+        const params = {};
+        filterFields.value.forEach(field => {
+          const value = filters[field.key];
+          if (field.type === 'dateRange') {
+            if (value?.[0]) params[`from_${field.key}`] = value[0];
+            if (value?.[1]) params[`to_${field.key}`] = value[1];
+            return;
+          }
+          if (value == null || value === '') return;
+          if (['keyword', 'month', 'project'].includes(field.type) || (!schema.value.filters && field.key === 'status')) params[field.type === 'project' ? 'projectId' : field.key] = value;
+          else if (field.type === 'text') params[`like_${field.key}`] = value;
+          else if (field.type === 'branch') params.in_projectId = (state.data.projects || []).filter(row => row.branch === value).map(row => row.id).join(',') || '__none__';
+          else if (field.type === 'paymentStatus') {
+            if (value === '已付款') params.eq_status = '已审批';
+            else params.in_status = '草稿,待审批,已驳回,未提交,';
+          } else params[`eq_${field.key}`] = value;
+        });
+        if (sort.value) params.sort = sort.value;
+        return params;
+      };
+      const filterOptions = field => {
+        if (field.type === 'branch') return branchNames().map(name => ({ value: name, label: name }));
+        if (field.type === 'projectPick') return projectOptions.value.map(row => ({ value: row.id, label: row.name }));
+        if (field.type === 'paymentStatus') return ['已付款', '未付款'].map(value => ({ value, label: value }));
+        return optionsFor(field, filters, false);
+      };
+
+      // ---------- 列 ----------
+      const virtualColumns = {
+        createdAt: { key: 'createdAt', label: '创建时间', width: 165, text: row => row.createdAt || '—' },
+        branch: { key: 'branch', label: '分公司', width: 150, text: row => projectBranch(row.projectId) || '—' },
+        receiptRange: { key: 'receiptRange', label: '收货时间区间', width: 200, text: row => row.receiptStart || row.receiptEnd ? `${row.receiptStart || '—'} ~ ${row.receiptEnd || '—'}` : '—' },
+        paymentStatus: { key: 'paymentStatus', label: '付款状态', width: 100, text: row => row.status === '已审批' ? '已付款' : '未付款', tag: true },
+        status: { key: 'status', label: props.schemaKey === 'purchases' ? '收货申请状态' : '审批状态', width: 120, text: row => row.status || '草稿', tag: true }
+      };
+      const columns = computed(() => {
+        const fieldMap = Object.fromEntries(schema.value.fields.map(field => [field.key, field]));
+        const keys = schema.value.columns || schema.value.fields.filter(field => field.list !== false && !['textarea', 'file', 'password', 'items', 'purchaseMulti', 'moduleSelection'].includes(field.type)).slice(0, 13).map(field => field.key);
+        const result = keys.map(key => {
+          const field = fieldMap[key];
+          if (field && !(key === 'status' && schema.value.workflow)) {
+            return { key, label: field.label, field, money: isMoneyField(field), tag: ['status', 'receiptStatus', 'employmentStatus', 'qualification'].includes(key), link: key === schema.value.linkColumn,
+              text: row => displayText(row, field) };
+          }
+          return virtualColumns[key];
+        }).filter(Boolean);
+        if (!schema.value.columns && schema.value.workflow && !keys.includes('status')) result.push(virtualColumns.status);
+        return result;
       });
-      const hasStatusColumn = computed(() => Boolean(schema.value.workflow) && !listFields.value.some(field => field.key === 'status'));
+      const sumFields = computed(() => schema.value.sum || []);
+      const sortOptions = computed(() => [
+        { value: 'createdAt:desc', label: '创建时间倒序' }, { value: 'createdAt:asc', label: '创建时间正序' },
+        ...columns.value.filter(column => column.field).flatMap(column => [
+          { value: `${column.key}:asc`, label: `${column.label}升序` }, { value: `${column.key}:desc`, label: `${column.label}降序` }])
+      ]);
+      const summaryMethod = ({ columns: tableColumns }) => tableColumns.map((column, index) => {
+        if (index === 1) return '合计';
+        const key = column.property;
+        return key && sumFields.value.includes(key) && totals.value[key] != null ? money(totals.value[key]) : '';
+      });
+
+      // ---------- 行权限 ----------
       const canEditRow = row => canEdit.value && !['已审批', '待审批', '已签订'].includes(row.status)
         && (isAdmin() || row.projectId)
         && !(schema.value.key === 'roles' && ['ADMIN', 'USER'].includes(row.roleCode));
@@ -422,54 +598,22 @@
                 : field.type === 'organization' ? [row.name, row.type].filter(Boolean).join(' · ') : row.name
         }));
       };
-      const changeRelation = field => {
-        if (props.schemaKey === 'organizations' && field.key === 'type') form.parentId = '';
-        if (props.schemaKey !== 'positions') return;
-        if (field.key === 'organizationType') form.organizationId = '';
-        if (['organizationType', 'organizationId'].includes(field.key)) {
-          form.roleId = '';
-          form.userId = '';
-        }
-      };
-      const generatePassword = () => {
-        const bytes = crypto.getRandomValues(new Uint8Array(12));
-        form.password = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
-      };
 
-      const rules = computed(() => {
-        const result = {};
-        editableFields.value.forEach(field => {
-          const accountOrganization = props.schemaKey === 'users' && field.key === 'organizationId' && dialog.row?.role !== 'ADMIN';
-          const parent = props.schemaKey === 'organizations' && field.key === 'parentId' && !!form.type && form.type !== '公司';
-          const required = field.required || (!dialog.row && field.requiredOnCreate) || accountOrganization || parent;
-          if (required) result[field.key] = [{ required: true, message: `${field.label}不能为空`, trigger: ['blur', 'change'] }];
-        });
-        return result;
-      });
-
-      const resetState = () => {
-        Object.keys(filters).forEach(key => delete filters[key]);
-        Object.assign(filters, { keyword: '', projectId: '', status: '', month: '' });
-        page.value = 1; selected.value = [];
-      };
-      const recordParams = () => Object.fromEntries(Object.entries(filters).filter(([, value]) => value != null && value !== ''));
-
+      // ---------- 加载 ----------
       const monthOf = row => String(row.month || row.date || row.period || row.paymentDate || row.createdAt || '').slice(0, 7);
       const loadSummarySource = async source => {
         const pageSize = 10000;
         const records = [];
-        let page = 1;
-        let total;
+        let current = 1, count;
         do {
-          const result = await api(`/api/records?module=${encodeURIComponent(source)}&page=${page}&size=${pageSize}`);
+          const result = await api(`/api/records?module=${encodeURIComponent(source)}&page=${current}&size=${pageSize}`);
           records.push(...result.records);
-          total ??= result.total;
+          count ??= result.total;
           if (result.records.length < pageSize) break;
-          page++;
-        } while (records.length < total);
+          current++;
+        } while (records.length < count);
         return records;
       };
-
       const loadSummary = async () => {
         const config = schema.value.summary;
         const responses = await Promise.all(config.sources.map(loadSummarySource));
@@ -518,15 +662,10 @@
         }
         return result;
       };
-
       const load = async () => {
         try {
           if (schema.value.summary) {
-            if (schema.value.summary.sources.some(source => !canView(source))) {
-              rows.value = [];
-              total.value = 0;
-              return;
-            }
+            if (schema.value.summary.sources.some(source => !canView(source))) { rows.value = []; total.value = 0; return; }
             const all = (await loadSummary()).filter(row => {
               const keyword = (filters.keyword || '').toLowerCase();
               return (!filters.projectId || row.projectId === filters.projectId)
@@ -537,21 +676,63 @@
             rows.value = all.slice((page.value - 1) * size.value, page.value * size.value);
           } else {
             const params = new URLSearchParams({ module: props.schemaKey, page: page.value, size: size.value, ...recordParams() });
+            if (sumFields.value.length) params.set('sum', sumFields.value.join(','));
             const data = await api(`/api/records?${params}`);
             rows.value = data.records;
             total.value = data.total;
+            totals.value = data.totals || {};
           }
         } catch (error) {
-          rows.value = [];
-          total.value = 0;
+          rows.value = []; total.value = 0;
           ElMessage.error(error.message);
         }
       };
       const reset = () => { resetState(); load(); };
       const search = () => { page.value = 1; load(); };
 
-      const openForm = row => openDocument('edit', props.schemaKey, row);
+      // ---------- 表单 ----------
+      const editableFields = computed(() => {
+        const fields = schema.value.fields.filter(field => !field.auto && (!field.readonly || schema.value.editOnly));
+        if (!isAdmin() && schema.value.noProject && !schema.value.readonly && !schema.value.adminWrite && !schema.value.summary && projectOptions.value.length > 1) {
+          return [C.project(), ...fields];
+        }
+        return fields;
+      });
+      const formSections = computed(() => {
+        const groups = [];
+        editableFields.value.forEach(field => {
+          const title = field.section || schema.value.sectionTitle || '基本信息';
+          const group = groups.find(item => item.title === title) || (groups.push({ title, fields: [] }), groups[groups.length - 1]);
+          group.fields.push(field);
+        });
+        return groups;
+      });
+      const rules = computed(() => {
+        const result = {};
+        editableFields.value.forEach(field => {
+          const accountOrganization = props.schemaKey === 'users' && field.key === 'organizationId' && dialog.row?.role !== 'ADMIN';
+          const parent = props.schemaKey === 'organizations' && field.key === 'parentId' && !!form.type && form.type !== '公司';
+          const required = field.required || (!dialog.row && field.requiredOnCreate) || accountOrganization || parent;
+          if (required) result[field.key] = [{ required: true, message: `${field.label}不能为空`, trigger: ['blur', 'change'] }];
+        });
+        return result;
+      });
+      const changeRelation = field => {
+        if (props.schemaKey === 'organizations' && field.key === 'type') form.parentId = '';
+        if (props.schemaKey === 'purchases' && field.key === 'supplierId') {
+          const supplier = (state.data.suppliers || []).find(row => row.id === form.supplierId);
+          if (supplier) { form.supplierContact = supplier.contact || form.supplierContact; form.supplierPhone = supplier.phone || form.supplierPhone; }
+        }
+        if (props.schemaKey !== 'positions') return;
+        if (field.key === 'organizationType') form.organizationId = '';
+        if (['organizationType', 'organizationId'].includes(field.key)) { form.roleId = ''; form.userId = ''; }
+      };
+      const generatePassword = () => {
+        const bytes = crypto.getRandomValues(new Uint8Array(12));
+        form.password = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      };
       const storedAttachmentName = field => dialog.row?.[field.key === 'photos' ? 'photoName' : 'fileName'] || '';
+      const openForm = row => openDocument('edit', props.schemaKey, row);
       const initForm = row => {
         dialog.row = row || null;
         Object.keys(form).forEach(key => delete form[key]);
@@ -559,6 +740,8 @@
         editableFields.value.forEach(field => {
           const value = row?.[field.key];
           if (field.type === 'file') form[field.key] = storedAttachmentName(field);
+          else if (field.type === 'items') form[field.key] = Array.isArray(value) && value.length ? value.map(line => ({ ...line })) : [emptyItem()];
+          else if (field.type === 'purchaseMulti') form[field.key] = Array.isArray(row?.purchaseIds) && row.purchaseIds.length ? [...row.purchaseIds] : [row?.purchaseId].filter(Boolean);
           else if (value != null) form[field.key] = value;
           else if (field.key === 'projectId') form[field.key] = projectOptions.value.find(item => item.id === state.user.projectId)?.id || projectOptions.value[0]?.id || '';
           else if (field.type === 'moduleSelection') form[field.key] = [];
@@ -574,16 +757,30 @@
           else form[field.key] = '';
         });
       };
+      const emptyItem = () => ({ category: '其他', materialName: '', spec: '', unit: '', quantity: undefined, price: undefined });
+      const addItem = key => form[key].push(emptyItem());
+      const removeItem = (key, index) => { form[key].splice(index, 1); if (!form[key].length) form[key].push(emptyItem()); };
+      const itemAmount = line => Math.round(num(line.quantity) * num(line.price) * 100) / 100;
+      const itemsTotal = key => (form[key] || []).reduce((sum, line) => sum + itemAmount(line), 0);
+      const purchaseChoices = computed(() => (state.data.purchases || []).filter(row => row.receiptStatus === '已收货'
+        && (!form.projectId || row.projectId === form.projectId) && num(row.actualAmount) - num(row.paidAmount) > 0.001));
+      const settlementTotal = computed(() => (form.purchaseIds || []).reduce((sum, id) => {
+        const row = (state.data.purchases || []).find(item => item.id === id);
+        return sum + (row ? num(row.actualAmount) - num(row.paidAmount) : 0);
+      }, 0));
+      watch(() => form.purchaseIds, ids => {
+        if (!ids?.length || props.schemaKey !== 'materialPayments') return;
+        const first = (state.data.purchases || []).find(row => row.id === ids[0]);
+        if (first && !form.projectId) form.projectId = first.projectId;
+        if (!dialog.row?.id || !num(form.amount)) form.amount = Math.round(settlementTotal.value * 100) / 100;
+      }, { deep: true });
+
       const onFileChange = (field, event) => {
         const file = event.target.files?.[0];
         delete uploads[field.key];
         form[field.key] = storedAttachmentName(field);
         if (!file) return;
-        if (file.size > 10 * 1024 * 1024) {
-          ElMessage.error(`附件 ${file.name} 超过 10MB`);
-          event.target.value = '';
-          return;
-        }
+        if (file.size > 10 * 1024 * 1024) { ElMessage.error(`附件 ${file.name} 超过 10MB`); event.target.value = ''; return; }
         uploads[field.key] = file;
         form[field.key] = file.name;
       };
@@ -594,15 +791,14 @@
         reader.readAsDataURL(file);
       });
       const save = async submit => {
-        try {
-          await formRef.value.validate();
-        } catch { return; }
+        try { await formRef.value.validate(); } catch { return; }
         dialog.saving = true;
         try {
           const values = { ...form };
           editableFields.value.forEach(field => {
             if (field.transient || field.readonly) { delete values[field.key]; return; }
             if (field.type === 'number') values[field.key] = values[field.key] == null || values[field.key] === '' ? 0 : Number(values[field.key]);
+            if (field.type === 'items') values[field.key] = (values[field.key] || []).filter(line => String(line.materialName || '').trim());
           });
           for (const field of editableFields.value.filter(item => item.type === 'file')) {
             delete values[field.key];
@@ -626,6 +822,8 @@
         } catch (error) { ElMessage.error(error.message); }
         finally { dialog.saving = false; }
       };
+
+      // ---------- 行操作 ----------
       const viewRecord = row => openDocument('view', props.schemaKey, row, { recordId: row.id, snapshot: schema.value.workflow ? null : row });
       const resetAccountPassword = async row => {
         try {
@@ -636,17 +834,7 @@
           ElMessage.success('密码已重置');
         } catch (error) { if (error instanceof Error) ElMessage.error(error.message); }
       };
-      const downloadFile = async row => {
-        try {
-          const file = await api(`/api/file?id=${encodeURIComponent(row.id)}`, { responseType: 'blob' });
-          const url = URL.createObjectURL(file);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = row.fileName;
-          link.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-        } catch (error) { ElMessage.error(error.message); }
-      };
+      const downloadFile = row => downloadAttachment(props.schemaKey, row.id, 'file', row.fileName);
       const submitRecord = row => {
         ElMessageBox.confirm('确定提交该记录进入审批流程吗？提交后审批期间不可修改。', '提交确认', { type: 'warning' })
           .then(async () => { await api(`/api/records/${props.schemaKey}/${row.id}/submit`, { method: 'POST' }); await refreshBootstrap(); ElMessage.success('已提交审批'); load(); })
@@ -658,10 +846,10 @@
           .catch(() => {});
       };
       const receive = row => {
+        if (Array.isArray(row.items) && row.items.length) return openDocument('receive', props.schemaKey, row, { recordId: row.id });
         ElMessageBox.prompt('请输入实收数量和实收单价，格式：数量,单价', '采购收货验收', {
           inputValue: `${row.actualQuantity || row.quantity},${row.actualPrice || row.price}`,
-          inputPattern: /^\s*\d+(\.\d+)?\s*,\s*\d+(\.\d+)?\s*$/,
-          inputErrorMessage: '请输入数量,单价'
+          inputPattern: /^\s*\d+(\.\d+)?\s*,\s*\d+(\.\d+)?\s*$/, inputErrorMessage: '请输入数量,单价'
         }).then(async ({ value }) => {
           const [actualQuantity, actualPrice] = value.split(',').map(Number);
           await api(`/api/records/purchases/${row.id}/receive`, { method: 'POST', body: JSON.stringify({ actualQuantity, actualPrice, receiptRemark: '现场验收入库' }) });
@@ -669,6 +857,31 @@
         }).catch(() => {});
       };
       const repeatPurchase = row => openForm({ ...row, id: undefined, orderNo: '', billNo: '', status: '草稿', receiptStatus: '未收货', actualQuantity: 0, actualPrice: 0, actualAmount: 0, paidAmount: 0 });
+      // 结算：把选中的已收货单据带入物资付款新增页。
+      const settle = () => {
+        const chosen = selected.value.filter(row => row.receiptStatus === '已收货' && num(row.actualAmount) - num(row.paidAmount) > 0.001);
+        if (!chosen.length) return ElMessage.warning('请选择已收货且仍有未付余额的收货单');
+        if (new Set(chosen.map(row => row.supplierId)).size > 1) return ElMessage.warning('同一付款单只能结算同一供应商的收货单');
+        if (!canView('materialPayments')) return ElMessage.warning('没有物资付款模块的权限');
+        const dates = chosen.map(row => row.purchaseDate).filter(Boolean).sort();
+        openDocument('edit', 'materialPayments', {
+          projectId: chosen[0].projectId, supplierId: chosen[0].supplierId, purchaseIds: chosen.map(row => row.id),
+          receiptStart: dates[0] || '', receiptEnd: dates[dates.length - 1] || '',
+          amount: Math.round(chosen.reduce((sum, row) => sum + num(row.actualAmount) - num(row.paidAmount), 0) * 100) / 100
+        });
+      };
+      const showFlow = async () => {
+        try {
+          const definitions = await api('/api/workflow-definitions');
+          const flow = definitions.find(item => item.module === props.schemaKey) || definitions.find(item => item.flowName?.includes(schema.value.title));
+          if (!flow) return ElMessage.info('该模块暂无流程定义');
+          flowDialog.name = flow.flowName;
+          flowDialog.nodes = [{ nodeName: '发起', assigneeName: '业务发起人', status: '已配置' },
+            ...(flow.nodes || []).map(node => ({ nodeName: node.nodeName, assigneeName: node.approverValue, status: '已配置' })),
+            { nodeName: '流程完成', status: '已配置' }];
+          flowDialog.visible = true;
+        } catch (error) { ElMessage.error(error.message); }
+      };
       const batchDelete = () => {
         if (!selected.value.length) return ElMessage.warning('请先选择要删除的记录');
         ElMessageBox.confirm(`确定删除选中的 ${selected.value.length} 条记录吗？已审批数据将被跳过。`, '批量删除', { type: 'error' })
@@ -683,55 +896,46 @@
             load();
           }).catch(() => {});
       };
-      const exportCsv = async () => {
+      // ---------- 导入导出 Excel ----------
+      const exportExcel = async () => {
         try {
-          const params = new URLSearchParams({ module: props.schemaKey, ...recordParams() });
-          const response = await axios.get(`/api/export?${params}`, { headers: { Authorization: `Bearer ${state.token}` }, responseType: 'blob' });
+          const params = new URLSearchParams({ module: props.schemaKey, page: 1, size: 10000, ...recordParams() });
+          const data = schema.value.summary ? { records: await loadSummary() } : await api(`/api/records?${params}`);
+          const exportColumns = columns.value.filter(column => column.key !== 'operation');
+          const headers = [...(schema.value.idColumn ? [schema.value.idColumn] : []), '序号', ...exportColumns.map(column => column.label)];
+          const body = data.records.map((row, index) => [...(schema.value.idColumn ? [row.id] : []), index + 1,
+            ...exportColumns.map(column => column.money || sumFields.value.includes(column.key) ? num(row[column.key]) : column.text(row))]);
+          const blob = window.WuyeExcel.writeXlsx(schema.value.title, headers, body);
           const link = document.createElement('a');
-          link.href = URL.createObjectURL(response.data);
-          link.download = `${schema.value.title}.csv`;
+          link.href = URL.createObjectURL(blob);
+          link.download = `${schema.value.title}.xlsx`;
           link.click();
-          ElMessage.success('导出成功');
-        } catch (error) { ElMessage.error('导出失败'); }
+          setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+          ElMessage.success(`已导出 ${body.length} 条`);
+        } catch (error) { ElMessage.error(error.message || '导出失败'); }
       };
-      const parseCsv = text => {
-        const result = []; let row = [], value = '', quoted = false;
-        for (let i = 0; i < text.length; i++) {
-          const char = text[i];
-          if (char === '"') { if (quoted && text[i + 1] === '"') { value += '"'; i++; } else quoted = !quoted; }
-          else if (char === ',' && !quoted) { row.push(value); value = ''; }
-          else if ((char === '\n' || char === '\r') && !quoted) {
-            if (char === '\r' && text[i + 1] === '\n') i++;
-            row.push(value); if (row.some(item => item.trim())) result.push(row);
-            row = []; value = '';
-          } else value += char;
-        }
-        row.push(value); if (row.some(item => item.trim())) result.push(row);
-        return result;
-      };
-      const importCsv = async () => {
+      const importExcel = () => {
         const input = document.createElement('input');
-        input.type = 'file'; input.accept = '.csv';
-        input.onchange = () => {
+        input.type = 'file';
+        input.accept = '.xlsx,.csv';
+        input.onchange = async () => {
           const file = input.files?.[0];
           if (!file) return;
-          file.arrayBuffer().then(async buffer => {
-            let text;
-            try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
-            catch { text = new TextDecoder('gb18030').decode(buffer); }
-            const data = parseCsv(text.replace(/^﻿/, ''));
+          try {
+            const data = await window.WuyeExcel.readSheet(file);
             if (data.length < 2) return ElMessage.warning('文件中没有可导入数据');
+            const headers = data[0].map(header => schema.value.fields.find(field => field.label === String(header).trim())?.key || String(header).trim());
             let success = 0, failures = 0;
-            const headers = data[0].map(header => schema.value.fields.find(field => field.label === header.trim())?.key || header.trim());
             for (let i = 1; i < data.length; i++) {
               const record = {};
-              headers.forEach((key, index) => { if (key && data[i][index] !== '') record[key] = data[i][index]; });
+              headers.forEach((key, index) => { if (key && data[i][index] !== '' && data[i][index] != null) record[key] = data[i][index]; });
+              if (!Object.keys(record).length) continue;
               try { await api(`/api/records/${props.schemaKey}/new`, { method: 'POST', body: JSON.stringify(record) }); success++; }
               catch { failures++; }
             }
             ElMessage[failures ? 'warning' : 'success'](`导入完成：成功 ${success} 条，失败 ${failures} 条`);
             load();
-          });
+          } catch (error) { ElMessage.error(error.message || '导入失败'); }
         };
         input.click();
       };
@@ -739,73 +943,111 @@
       if (props.editorTab) initForm(props.editorTab.row);
       else watch(() => props.schemaKey, () => { resetState(); nextTick(load); }, { immediate: true });
 
-      return { state, schema, filters, page, size, total, rows, selected, dialog, form, formRef, rules, listFields, editableFields,
-        hasStatusColumn, adminForm, canEdit, canEditRow, projectOptions, moduleGroups, optionsFor, changeRelation, generatePassword,
-        isAdmin, canView, money, displayText, isStatusValue, statusType, isMoneyField, load, search, reset, openForm, onFileChange,
-        storedAttachmentName, save, closeTab, viewRecord, resetAccountPassword, downloadFile, submitRecord, deleteRecord, receive, repeatPurchase, batchDelete, exportCsv, importCsv };
+      return { state, schema, filters, filterFields, filterOptions, page, size, total, totals, sort, sortOptions, rows, selected, dialog, form, formRef,
+        rules, columns, sumFields, summaryMethod, editableFields, formSections, canEdit, canEditRow, projectOptions, showProjectFilter, moduleGroups,
+        optionsFor, changeRelation, generatePassword, flowDialog, isAdmin, canView, money, displayText, isStatusValue, statusType, isMoneyField, num,
+        load, search, reset, openForm, onFileChange, storedAttachmentName, save, closeTab, viewRecord, resetAccountPassword, downloadFile, submitRecord,
+        deleteRecord, receive, repeatPurchase, settle, showFlow, batchDelete, exportExcel, importExcel,
+        addItem, removeItem, itemAmount, itemsTotal, purchaseChoices, settlementTotal, projectName, projectBranch, relationName };
     },
     template: `
-      <el-card v-if="!editorTab" class="page-card ledger-page" shadow="never" v-loading="state.loading">
-        <div class="page-heading"><h2>{{ schema.title }}</h2><el-popover v-if="schema.help" trigger="click" width="320" :content="schema.help"><template #reference><el-button text aria-label="业务说明"><el-icon><InfoFilled /></el-icon></el-button></template></el-popover></div>
-        <el-form v-if="schema.filters" inline class="filter-bar" @submit.prevent="search">
-          <el-form-item v-for="field in schema.filters" :key="field.key" :label="field.label">
-            <el-select v-if="field.type !== 'text'" v-model="filters[field.key]" :placeholder="'全部' + field.label" clearable filterable style="width:185px">
-              <el-option v-for="option in optionsFor(field, filters, false)" :key="option.value" :label="option.label" :value="option.value" />
+      <section v-if="!editorTab" class="list-page" v-loading="state.loading">
+        <form class="filter-bar" @submit.prevent="search">
+          <div v-for="field in filterFields" :key="field.key" class="filter-item">
+            <label>{{ field.label }}:</label>
+            <el-input v-if="['keyword', 'text'].includes(field.type)" v-model="filters[field.key]" :placeholder="'请输入' + field.label" clearable />
+            <el-date-picker v-else-if="field.type === 'month'" v-model="filters[field.key]" type="month" value-format="YYYY-MM" placeholder="选择月份" />
+            <el-date-picker v-else-if="field.type === 'dateRange'" v-model="filters[field.key]" type="daterange" value-format="YYYY-MM-DD" start-placeholder="年/月/日" end-placeholder="年/月/日" class="range-picker" />
+            <el-select v-else v-model="filters[field.key]" :placeholder="field.any || '请选择'" clearable filterable>
+              <el-option v-for="option in filterOptions(field)" :key="option.value" :label="option.label" :value="option.value" />
             </el-select>
-            <el-input v-else v-model="filters[field.key]" :placeholder="'请输入' + field.label" clearable style="width:185px" />
-          </el-form-item>
-          <el-form-item><el-button native-type="submit" type="primary"><el-icon><Search /></el-icon>搜索</el-button><el-button @click="reset">重置</el-button></el-form-item>
-        </el-form>
-        <el-form v-else inline class="filter-bar" @submit.prevent="search">
-          <el-form-item label="关联信息"><el-input v-model="filters.keyword" placeholder="请输入名称/编号/关键字" clearable @keyup.enter="search" style="width:200px" /></el-form-item>
-          <el-form-item v-if="isAdmin() || projectOptions.length > 1" label="所属项目"><el-select v-model="filters.projectId" placeholder="全部项目" clearable style="width:190px"><el-option v-for="project in projectOptions" :key="project.id" :value="project.id" :label="project.name" /></el-select></el-form-item>
-          <el-form-item v-if="!schema.summary" label="状态"><el-select v-model="filters.status" placeholder="全部状态" clearable style="width:150px"><el-option v-for="item in ['草稿','待审批','已审批','已驳回','启用','停用','已确认','在建']" :key="item" :value="item" :label="item" /></el-select></el-form-item>
-          <el-form-item label="所属月份"><el-date-picker v-model="filters.month" type="month" value-format="YYYY-MM" placeholder="选择月份" style="width:150px" /></el-form-item>
-          <el-form-item><el-button type="primary" @click="search">搜索</el-button><el-button @click="reset">重置</el-button></el-form-item>
-        </el-form>
+          </div>
+          <div class="filter-actions">
+            <el-button native-type="submit" type="primary"><el-icon><Search /></el-icon>搜索</el-button>
+            <el-button @click="reset"><el-icon><RefreshLeft /></el-icon>重置</el-button>
+            <el-button v-if="schema.settle" class="outline-dark" @click="settle"><el-icon><Tickets /></el-icon>结算</el-button>
+          </div>
+        </form>
         <div class="table-toolbar">
-          <el-button v-if="canEdit && !schema.editOnly" type="primary" @click="openForm(null)"><el-icon><Plus /></el-icon>新增</el-button>
-          <el-button v-if="isAdmin() && canEdit && !schema.editOnly" type="danger" plain @click="batchDelete">删除</el-button>
-          <el-button @click="exportCsv">导出 CSV</el-button>
-          <el-button v-if="schema.importable && !schema.summary" @click="importCsv">导入 CSV</el-button>
-          <span class="toolbar-note">{{ schema.summary ? '数据由业务明细自动汇总，不可直接修改' : \`已选择 \${selected.length} 条\` }}</span>
+          <el-button v-if="canEdit && !schema.editOnly" class="btn-add" @click="openForm(null)"><el-icon><Plus /></el-icon>新增</el-button>
+          <el-button v-if="isAdmin() && canEdit && !schema.editOnly" class="btn-delete" @click="batchDelete"><el-icon><Delete /></el-icon>删除</el-button>
+          <el-button class="btn-export" @click="exportExcel"><el-icon><Download /></el-icon>导出Excel</el-button>
+          <el-button v-if="schema.importable && !schema.summary && canEdit" class="btn-import" @click="importExcel"><el-icon><Upload /></el-icon>导入Excel</el-button>
+          <el-button v-if="schema.flowChange" class="outline-dark" @click="showFlow"><el-icon><CircleCheck /></el-icon>流程变更</el-button>
+          <span v-if="schema.summary" class="toolbar-note">数据由业务明细自动汇总，不可直接修改</span>
         </div>
-        <el-table :data="rows" row-key="id" class="enterprise-table workspace-table" border @selection-change="selected = $event">
-          <el-table-column v-if="isAdmin() && canEdit && !schema.editOnly" type="selection" width="42" :selectable="canEditRow" />
-          <el-table-column type="index" label="序号" width="70" :index="index => (page - 1) * size + index + 1" />
-          <el-table-column v-if="['organizations', 'projects', 'users'].includes(schema.key)" prop="id" label="编号" min-width="95" show-overflow-tooltip />
-          <el-table-column v-for="field in listFields" :key="field.key" :prop="field.key" :label="field.label" :min-width="adminForm ? 128 : 150" show-overflow-tooltip>
-            <template #default="{ row }"><el-tag v-if="isStatusValue(row[field.key]) && ['status','receiptStatus','employmentStatus','qualification'].includes(field.key)" :type="statusType(row[field.key])" size="small">{{ displayText(row, field) }}</el-tag><span v-else :class="{ money: isMoneyField(field) }">{{ displayText(row, field) }}</span></template>
-          </el-table-column>
-          <el-table-column v-if="hasStatusColumn" prop="status" label="审批状态" width="105"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status || '草稿' }}</el-tag></template></el-table-column>
-          <el-table-column label="操作" fixed="right" width="190">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="viewRecord(row)">查看</el-button>
-              <el-button v-if="schema.key === 'purchases' && row.status === '已审批' && row.receiptStatus !== '已收货'" link type="success" @click="receive(row)">收货</el-button>
-              <el-button v-if="canEditRow(row)" link type="primary" @click="openForm(row)">编辑</el-button>
-              <el-button v-if="schema.key === 'users'" link type="primary" @click="resetAccountPassword(row)">重置密码</el-button>
-              <el-button v-if="schema.workflow && ['草稿','已驳回',undefined,''].includes(row.status)" link type="warning" @click="submitRecord(row)">提交</el-button>
-              <el-button v-if="schema.key === 'purchases'" link type="primary" @click="repeatPurchase(row)">复购</el-button>
-              <el-button v-if="schema.key === 'library' && row.fileName" link type="success" @click="downloadFile(row)">下载</el-button>
-              <el-button v-if="isAdmin() && canEditRow(row) && !schema.editOnly && !(schema.key === 'users' && row.role === 'ADMIN')" link type="danger" @click="deleteRecord(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+        <div class="table-wrap">
+          <el-table :data="rows" row-key="id" class="enterprise-table" border height="100%"
+            :show-summary="sumFields.length > 0" :summary-method="summaryMethod" @selection-change="selected = $event">
+            <el-table-column type="selection" width="46" :selectable="row => !schema.summary" />
+            <el-table-column type="index" label="序号" width="70" :index="index => (page - 1) * size + index + 1" />
+            <el-table-column v-if="schema.idColumn" prop="id" :label="schema.idColumn" min-width="110"><template #default="{ row }"><el-button link type="primary" @click="viewRecord(row)">{{ row.id }}</el-button></template></el-table-column>
+            <el-table-column v-for="column in columns" :key="column.key" :prop="column.key" :label="column.label"
+              :min-width="column.width || 140" show-overflow-tooltip>
+              <template #default="{ row }">
+                <el-button v-if="column.link" link type="primary" class="table-link" @click="viewRecord(row)">{{ column.text(row) }}</el-button>
+                <el-tag v-else-if="column.tag && isStatusValue(column.text(row))" :type="statusType(column.text(row))" size="small">{{ column.text(row) }}</el-tag>
+                <span v-else-if="column.tag" class="plain-tag">{{ column.text(row) }}</span>
+                <span v-else :class="{ money: column.money }">{{ column.text(row) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" fixed="right" :width="schema.viewOnlyAction ? 100 : 190">
+              <template #default="{ row }">
+                <el-button v-if="schema.viewOnlyAction" link type="primary" @click="viewRecord(row)"><el-icon><InfoFilled /></el-icon>详情</el-button>
+                <template v-else>
+                  <el-button v-if="canEditRow(row)" link type="primary" @click="openForm(row)"><el-icon><EditPen /></el-icon>编辑</el-button>
+                  <el-button v-else link type="primary" @click="viewRecord(row)"><el-icon><View /></el-icon>查看</el-button>
+                  <el-button v-if="schema.key === 'purchases' && row.status === '已审批' && row.receiptStatus !== '已收货'" link type="success" @click="receive(row)">收货</el-button>
+                  <el-button v-if="schema.key === 'users'" link type="primary" @click="resetAccountPassword(row)">重置密码</el-button>
+                  <el-button v-if="schema.workflow && ['草稿','已驳回',undefined,''].includes(row.status)" link type="warning" @click="submitRecord(row)">提交</el-button>
+                  <el-button v-if="schema.key === 'library' && row.fileName" link type="success" @click="downloadFile(row)">下载</el-button>
+                  <el-button v-if="isAdmin() && canEditRow(row) && !schema.editOnly && !(schema.key === 'users' && row.role === 'ADMIN')" link type="danger" @click="deleteRecord(row)">删除</el-button>
+                </template>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
         <el-alert v-if="schema.summary && schema.summary.sources.some(source => !canView(source))" title="查看此汇总需要源台账的访问权限" type="info" :closable="false" />
-        <el-pagination class="table-pagination" v-model:current-page="page" v-model:page-size="size" :total="total" :page-sizes="[10,20,50,100]" layout="prev,pager,next,jumper,sizes,total" @current-change="load" @size-change="search" />
-      </el-card>
+        <pager-bar v-model:page="page" v-model:size="size" v-model:sort="sort" :total="total" :sort-options="sortOptions" @change="load" />
+        <el-dialog v-model="flowDialog.visible" :title="flowDialog.name" class="diagram-dialog" width="min(620px, calc(100vw - 32px))" top="5vh" append-to-body>
+          <approval-diagram :nodes="flowDialog.nodes" />
+        </el-dialog>
+      </section>
+
       <article v-else class="workspace-document">
-        <header class="document-header">
-          <el-button text class="back-button" @click="closeTab(editorTab.key)" :disabled="dialog.saving"><el-icon><ArrowLeft /></el-icon>返回</el-button>
-          <div><h2>{{ editorTab.title }}</h2><span v-if="dialog.row?.billNo" class="document-number">{{ dialog.row.billNo }}</span></div>
-        </header>
-        <div class="document-body">
-          <div class="workflow-section-title">业务信息</div>
-          <el-form ref="formRef" :model="form" :rules="rules" label-width="130px" class="enterprise-form">
+        <el-form ref="formRef" :model="form" :rules="rules" label-width="140px" class="document-body enterprise-form">
+          <template v-for="section in formSections" :key="section.title">
+            <div class="section-bar">{{ section.title }}</div>
             <div class="enterprise-form-grid">
-              <div v-for="field in editableFields" :key="field.key" :class="{ 'full-field': field.full || ['textarea', 'file'].includes(field.type) }">
-                <el-form-item :label="field.label" :prop="field.key">
-                  <el-input v-if="field.readonly" :model-value="displayText(dialog.row, field)" readonly />
+              <div v-for="field in section.fields" :key="field.key" :class="{ 'full-field': field.full || ['textarea', 'items', 'purchaseMulti', 'moduleSelection'].includes(field.type) }">
+                <el-form-item :label="field.label + ':'" :prop="field.key">
+                  <!-- 物资清单 -->
+                  <div v-if="field.type === 'items'" class="items-editor">
+                    <el-table :data="form[field.key]" class="enterprise-table" border>
+                      <el-table-column type="index" label="序号" width="70" />
+                      <el-table-column label="物资分类" min-width="140"><template #default="{ row }"><el-select v-model="row.category" filterable allow-create><el-option v-for="option in ['米面油','肉蛋禽','蔬菜','食材调料','超市物资','设备设施','其他']" :key="option" :value="option" :label="option" /></el-select></template></el-table-column>
+                      <el-table-column label="物资名称" min-width="150"><template #default="{ row }"><el-input v-model="row.materialName" placeholder="请输入" /></template></el-table-column>
+                      <el-table-column label="规格型号" min-width="120"><template #default="{ row }"><el-input v-model="row.spec" placeholder="请输入" /></template></el-table-column>
+                      <el-table-column label="单位" width="100"><template #default="{ row }"><el-input v-model="row.unit" placeholder="斤/件" /></template></el-table-column>
+                      <el-table-column label="采购数量" width="130"><template #default="{ row }"><el-input-number v-model="row.quantity" :min="0" :controls="false" :precision="2" /></template></el-table-column>
+                      <el-table-column label="采购单价(元)" width="140"><template #default="{ row }"><el-input-number v-model="row.price" :min="0" :controls="false" :precision="2" /></template></el-table-column>
+                      <el-table-column label="金额(元)" width="130"><template #default="{ row }"><span class="money">{{ money(itemAmount(row)) }}</span></template></el-table-column>
+                      <el-table-column label="操作" width="80" fixed="right"><template #default="{ $index }"><el-button link type="danger" @click="removeItem(field.key, $index)">删除</el-button></template></el-table-column>
+                    </el-table>
+                    <div class="items-footer">
+                      <el-button class="btn-add" @click="addItem(field.key)"><el-icon><Plus /></el-icon>添加物资</el-button>
+                      <span class="items-total">合计：<b class="money">{{ money(itemsTotal(field.key)) }}</b> 元</span>
+                    </div>
+                  </div>
+                  <!-- 结算收货单 -->
+                  <div v-else-if="field.type === 'purchaseMulti'" class="settle-field">
+                    <el-select v-model="form[field.key]" multiple filterable placeholder="请选择已收货且有未付余额的收货单">
+                      <el-option v-for="option in purchaseChoices" :key="option.id" :value="option.id"
+                        :label="option.orderNo + '｜' + (relationName('supplier', option.supplierId) || '') + '｜未付 ' + money(num(option.actualAmount) - num(option.paidAmount)) + ' 元'" />
+                    </el-select>
+                    <span v-if="form[field.key]?.length" class="file-help">已选 {{ form[field.key].length }} 张，未付余额合计 {{ money(settlementTotal) }} 元</span>
+                  </div>
+                  <el-input v-else-if="field.readonly" :model-value="displayText(dialog.row, field)" readonly />
                   <el-checkbox-group v-else-if="field.type === 'moduleSelection'" v-model="form[field.key]" class="module-permissions">
                     <fieldset v-for="(group, index) in moduleGroups" :key="index" class="module-permission-group">
                       <legend>{{ group.title === '其他模块' && group.items.length === 1 ? group.items[0].title : group.title }}</legend>
@@ -814,33 +1056,33 @@
                   </el-checkbox-group>
                   <el-select v-else-if="['select','project','supplier','employee','account','purchase','organization','role','userAccount'].includes(field.type)" v-model="form[field.key]"
                     :disabled="(field.type === 'project' && !isAdmin() && projectOptions.length <= 1) || (schema.key === 'organizations' && ((field.key === 'type' && !!dialog.row?.id) || (field.key === 'parentId' && form.type === '公司')))"
-                    clearable filterable style="width:100%" @change="changeRelation(field)">
+                    clearable filterable @change="changeRelation(field)">
                     <el-option v-for="option in optionsFor(field, form, true)" :key="option.value" :value="option.value" :label="option.label" />
                   </el-select>
-                  <el-input-number v-else-if="field.type === 'number'" v-model="form[field.key]" :min="field.min" :max="field.max" :precision="field.money ? 2 : undefined" :controls="false" style="width:100%" />
-                  <el-input v-else-if="field.type === 'textarea'" v-model="form[field.key]" type="textarea" :rows="3" />
+                  <el-input-number v-else-if="field.type === 'number'" v-model="form[field.key]" :min="field.min" :max="field.max" :precision="field.money ? 2 : undefined" :controls="false" />
+                  <el-input v-else-if="field.type === 'textarea'" v-model="form[field.key]" type="textarea" :rows="4" />
                   <div v-else-if="field.type === 'password'" class="password-entry">
                     <el-input v-model="form[field.key]" type="password" :placeholder="field.placeholder || '请输入密码'" autocomplete="new-password" show-password />
                     <el-button v-if="schema.key === 'users'" @click="generatePassword">生成随机密码</el-button>
                   </div>
-                  <el-date-picker v-else-if="field.type === 'date'" v-model="form[field.key]" type="date" value-format="YYYY-MM-DD" style="width:100%" />
-                  <el-date-picker v-else-if="field.type === 'month'" v-model="form[field.key]" type="month" value-format="YYYY-MM" style="width:100%" />
-                  <el-date-picker v-else-if="field.type === 'datetime-local'" v-model="form[field.key]" type="datetime" value-format="YYYY-MM-DD HH:mm:00" style="width:100%" />
+                  <el-date-picker v-else-if="field.type === 'date'" v-model="form[field.key]" type="date" value-format="YYYY-MM-DD" placeholder="年/月/日" />
+                  <el-date-picker v-else-if="field.type === 'month'" v-model="form[field.key]" type="month" value-format="YYYY-MM" />
+                  <el-date-picker v-else-if="field.type === 'datetime-local'" v-model="form[field.key]" type="datetime" value-format="YYYY-MM-DD HH:mm:00" />
                   <div v-else-if="field.type === 'file'" class="file-field">
                     <input type="file" :aria-label="field.label" @change="event => onFileChange(field, event)" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.png,.jpg,.jpeg">
-                    <span class="file-help">支持 PDF、Office 文档及图片，单个附件不超过 10MB</span>
+                    <span class="file-help">{{ field.help || '支持 PDF、Office 文档及图片，单个附件不超过 10MB' }}</span>
                     <span v-if="storedAttachmentName(field)" class="file-current">当前附件：{{ storedAttachmentName(field) }}</span>
                   </div>
                   <el-input v-else v-model="form[field.key]" :placeholder="field.placeholder || '请输入' + field.label" />
                 </el-form-item>
               </div>
             </div>
-          </el-form>
-        </div>
+          </template>
+        </el-form>
         <footer class="document-footer">
-            <el-button :disabled="dialog.saving" @click="closeTab(editorTab.key)">取消</el-button>
-            <el-button v-if="schema.workflow" :disabled="dialog.saving" @click="save(false)">保存草稿</el-button>
-            <el-button type="primary" :loading="dialog.saving" @click="save(schema.workflow)">{{ schema.workflow ? '保存并提交' : '保存' }}</el-button>
+          <el-button type="primary" class="btn-lg" :loading="dialog.saving" @click="save(schema.workflow)">{{ schema.workflow ? '保存并提交' : '保存' }}</el-button>
+          <el-button v-if="schema.workflow" class="btn-lg outline-dark" :disabled="dialog.saving" @click="save(false)">保存草稿</el-button>
+          <el-button class="btn-back btn-lg" :disabled="dialog.saving" @click="closeTab(editorTab.key)">返回</el-button>
         </footer>
       </article>
     `
@@ -853,14 +1095,13 @@
       const box = ref(props.forcedBox === 'todo' ? state.todoBox : props.forcedBox);
       const filters = reactive({ keyword: '', flowName: '', billNo: '', projectId: '', branch: '' });
       const rows = ref([]);
-      const page = ref(1), size = ref(20), sort = ref('desc');
+      const page = ref(1), size = ref(20), sort = ref('createdAt:desc');
       const selected = ref([]);
       const availableFlows = ref([]);
       const batchRunning = ref(false);
       const visibleRows = computed(() => {
-        const ordered = [...rows.value].sort((left, right) =>
-          String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
-        if (sort.value === 'asc') ordered.reverse();
+        const ordered = [...rows.value].sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+        if (sort.value === 'createdAt:asc') ordered.reverse();
         return ordered.slice((page.value - 1) * size.value, page.value * size.value);
       });
       const load = async () => {
@@ -873,33 +1114,44 @@
           rows.value = data.filter(row => (!filters.projectId || row.projectId === filters.projectId)
             && (!filters.flowName || row.flowName === filters.flowName)
             && (!filters.billNo || String(row.billNo || '').includes(filters.billNo))
-            && (!filters.branch || (state.data.projects.find(item => item.id === row.projectId)?.branch || '') === filters.branch)
+            && (!filters.branch || projectBranch(row.projectId) === filters.branch)
             && (!keyword || Object.values(row).some(value => String(value).toLowerCase().includes(keyword))));
           page.value = 1;
           selected.value = [];
         } catch (error) { ElMessage.error(error.message); }
       };
       const view = (row, editable = false) => openDocument('view', row.module, row, { recordId: row.recordId, approvalId: row.id, editable });
-      const batch = async action => {
+      // 批量通过 / 批量驳回 / 批量选择性驳回（逐条填写驳回意见）
+      const batch = async (action, selective = false) => {
         const tasks = selected.value.filter(row => row.canApprove);
         if (!tasks.length) return ElMessage.warning('请选择您有权审批的待办任务');
-        let comment = '批量通过';
-        if (action === 'reject') {
+        const comments = new Map();
+        if (action === 'reject' && selective) {
+          for (const row of tasks) {
+            try {
+              const result = await ElMessageBox.prompt(`请输入 ${row.flowName}（${row.billNo || row.title || ''}）的驳回意见`, '选择性驳回',
+                { inputPattern: /\S/, inputErrorMessage: '请填写驳回意见', distinguishCancelAndClose: true });
+              comments.set(row.id, result.value);
+            } catch (reason) { if (reason === 'cancel') continue; return; }
+          }
+          if (!comments.size) return;
+        } else if (action === 'reject') {
           try {
             const result = await ElMessageBox.prompt('请输入所选单据的驳回意见', '批量驳回', { inputPattern: /\S/, inputErrorMessage: '请填写驳回意见' });
-            comment = result.value;
+            tasks.forEach(row => comments.set(row.id, result.value));
           } catch { return; }
-        }
+        } else tasks.forEach(row => comments.set(row.id, '批量通过'));
         batchRunning.value = true;
         let passed = 0, errorMessage = '';
         try {
           for (const row of tasks) {
+            if (!comments.has(row.id)) continue;
             try {
-              await api(`/api/approvals/${row.id}`, { method: 'POST', body: JSON.stringify({ action, comment }) });
+              await api(`/api/approvals/${row.id}`, { method: 'POST', body: JSON.stringify({ action, comment: comments.get(row.id) }) });
               passed++;
             } catch (error) { errorMessage ||= error.message; }
           }
-          const failed = tasks.length - passed;
+          const failed = comments.size - passed;
           if (failed) ElMessage.warning(`成功 ${passed} 条，失败 ${failed} 条。 ${errorMessage}`);
           else ElMessage.success(`已处理 ${passed} 条单据`);
           await refreshBootstrap();
@@ -907,54 +1159,58 @@
         } catch (error) { ElMessage.error(error.message); }
         finally { batchRunning.value = false; }
       };
-      const branches = computed(() => [...new Set((state.data.projects || []).map(project => project.branch).filter(Boolean))]);
+      const branches = computed(() => branchNames());
+      const reset = () => { Object.assign(filters, { keyword: '', flowName: '', billNo: '', projectId: '', branch: '' }); load(); };
       watch(() => props.forcedBox, value => { box.value = value === 'todo' ? state.todoBox : value; load(); }, { immediate: true });
       watch(box, value => { if (props.forcedBox === 'todo') state.todoBox = value; });
-      return { state, box, filters, rows, selected, page, size, sort, visibleRows, batchRunning, projectName, statusType, availableFlows, branches, load, view, batch };
+      return { state, box, filters, rows, selected, page, size, sort, visibleRows, batchRunning, projectName, projectBranch,
+        statusType, availableFlows, branches, load, view, batch, reset };
     },
     template: `
-      <el-card class="page-card todo-page" shadow="never" v-loading="state.loading">
-        <div class="page-heading"><h2>{{ forcedBox === 'history' ? '流程审批记录' : '待办中心' }}</h2></div>
-        <el-tabs v-model="box" @tab-change="load">
+      <section class="list-page todo-page" v-loading="state.loading">
+        <el-tabs v-model="box" class="box-tabs" @tab-change="load">
           <el-tab-pane label="待办" name="todo" /><el-tab-pane label="已办" name="done" /><el-tab-pane label="历史" name="history" />
         </el-tabs>
-        <el-form inline class="filter-bar" @submit.prevent="load">
-          <el-form-item label="关联信息"><el-input v-model="filters.keyword" placeholder="请输入关联信息" clearable style="width:165px" /></el-form-item>
-          <el-form-item label="流程"><el-select v-model="filters.flowName" placeholder="请选择流程" clearable style="width:190px"><el-option v-for="name in availableFlows" :key="name" :value="name" :label="name" /></el-select></el-form-item>
-          <el-form-item label="数据编号"><el-input v-model="filters.billNo" placeholder="请输入数据编号" clearable style="width:170px" /></el-form-item>
-          <el-form-item label="单据上级机构"><el-select v-model="filters.branch" placeholder="请选择" clearable style="width:170px"><el-option v-for="name in branches" :key="name" :value="name" :label="name" /></el-select></el-form-item>
-          <el-form-item label="单据所属机构"><el-select v-model="filters.projectId" placeholder="请选择" clearable style="width:180px"><el-option v-for="project in state.data.projects" :key="project.id" :value="project.id" :label="project.name" /></el-select></el-form-item>
-          <el-form-item><el-button native-type="submit" type="primary"><el-icon><Search /></el-icon>搜索</el-button><el-button @click="Object.assign(filters, { keyword: '', flowName: '', billNo: '', projectId: '', branch: '' }); load()">重置</el-button></el-form-item>
-        </el-form>
+        <form class="filter-bar" @submit.prevent="load">
+          <div class="filter-item"><label>关联信息:</label><el-input v-model="filters.keyword" placeholder="请输入关联信息" clearable /></div>
+          <div class="filter-item"><label>流程:</label><el-select v-model="filters.flowName" placeholder="请选择流程" clearable filterable><el-option v-for="name in availableFlows" :key="name" :value="name" :label="name" /></el-select></div>
+          <div class="filter-item"><label>数据编号:</label><el-input v-model="filters.billNo" placeholder="请输入数据编号" clearable /></div>
+          <div class="filter-item"><label>单据上级机构:</label><el-select v-model="filters.branch" placeholder="请选择" clearable><el-option v-for="name in branches" :key="name" :value="name" :label="name" /></el-select></div>
+          <div class="filter-item"><label>单据所属机构:</label><el-select v-model="filters.projectId" placeholder="请选择" clearable filterable><el-option v-for="project in state.data.projects" :key="project.id" :value="project.id" :label="project.name" /></el-select></div>
+          <div class="filter-actions">
+            <el-button native-type="submit" type="primary"><el-icon><Search /></el-icon>搜索</el-button>
+            <el-button @click="reset"><el-icon><RefreshLeft /></el-icon>重置</el-button>
+          </div>
+        </form>
         <div v-if="box === 'todo'" class="table-toolbar">
-          <el-button type="primary" plain :disabled="batchRunning || !selected.length" @click="batch('pass')"><el-icon><Check /></el-icon>批量通过</el-button>
-          <el-button type="danger" plain :disabled="batchRunning || !selected.length" @click="batch('reject')"><el-icon><Close /></el-icon>批量驳回</el-button>
-          <span v-if="selected.length" class="toolbar-note">已选择 {{ selected.length }} 条</span>
+          <el-button class="btn-pass" :disabled="batchRunning || !selected.length" @click="batch('pass')"><el-icon><Check /></el-icon>批量通过</el-button>
+          <el-button class="btn-reject" :disabled="batchRunning || !selected.length" @click="batch('reject')"><el-icon><Close /></el-icon>批量驳回</el-button>
+          <el-button class="btn-reject" :disabled="batchRunning || !selected.length" @click="batch('reject', true)"><el-icon><Close /></el-icon>批量选择性驳回</el-button>
         </div>
-        <el-table :data="visibleRows" row-key="id" class="enterprise-table workspace-table" border @selection-change="selected = $event">
-          <el-table-column v-if="box === 'todo'" type="selection" width="44" :selectable="row => row.canApprove" />
-          <el-table-column type="index" label="序号" width="55" :index="index => (page - 1) * size + index + 1" />
-          <el-table-column label="流程名称" min-width="125"><template #default="{ row }"><el-button class="table-link" type="primary" link @click="view(row)">{{ row.flowName }}</el-button></template></el-table-column>
-          <el-table-column prop="billNo" label="数据编号" min-width="132" show-overflow-tooltip />
-          <el-table-column label="单据上级机构" min-width="105"><template #default="{ row }">{{ state.data.projects.find(item => item.id === row.projectId)?.branch || '公司专班' }}</template></el-table-column>
-          <el-table-column label="单据所属机构" min-width="114"><template #default="{ row }">{{ projectName(row.projectId) }}</template></el-table-column>
-          <el-table-column prop="title" label="标题/备注" min-width="135" show-overflow-tooltip />
-          <el-table-column prop="currentNode" label="流程节点" min-width="112" />
-          <el-table-column prop="approverName" label="节点审批人" min-width="91" />
-          <el-table-column prop="createdAt" label="接收时间" width="150" />
-          <el-table-column v-if="box !== 'todo'" prop="status" label="状态" width="82"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag></template></el-table-column>
-          <el-table-column label="操作" fixed="right" width="76">
-            <template #default="{ row }">
-              <el-button v-if="box === 'todo' && row.canApprove" link type="success" @click="view(row, true)">审核</el-button>
-              <el-button v-else link type="primary" @click="view(row)">查看</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="pagination-bar">
-          <el-pagination class="table-pagination" v-model:current-page="page" v-model:page-size="size" :total="rows.length" :page-sizes="[10, 20, 50, 100]" layout="prev,pager,next,jumper,sizes,total" @size-change="page = 1" />
-          <el-select v-model="sort" aria-label="排序" class="table-sort" @change="page = 1"><el-option label="时间从新到旧" value="desc" /><el-option label="时间从旧到新" value="asc" /></el-select>
+        <div class="table-wrap">
+          <el-table :data="visibleRows" row-key="id" class="enterprise-table" border height="100%" @selection-change="selected = $event">
+            <el-table-column v-if="box === 'todo'" type="selection" width="46" :selectable="row => row.canApprove" />
+            <el-table-column type="index" label="序号" width="70" :index="index => (page - 1) * size + index + 1" />
+            <el-table-column label="流程名称" min-width="130"><template #default="{ row }"><el-button class="table-link" type="primary" link @click="view(row)">{{ row.flowName }}</el-button></template></el-table-column>
+            <el-table-column prop="billNo" label="数据编号" min-width="120" show-overflow-tooltip />
+            <el-table-column label="单据上级机构" min-width="140"><template #default="{ row }">{{ projectBranch(row.projectId) || '公司专班' }}</template></el-table-column>
+            <el-table-column label="单据所属机构" min-width="140"><template #default="{ row }">{{ projectName(row.projectId) }}</template></el-table-column>
+            <el-table-column prop="title" label="标题/备注" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="currentNode" label="流程节点" min-width="120" />
+            <el-table-column prop="approverName" label="节点审批人" min-width="120" />
+            <el-table-column prop="createdAt" label="接收时间" min-width="160" />
+            <el-table-column v-if="box !== 'todo'" prop="status" label="状态" width="100"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag></template></el-table-column>
+            <el-table-column label="操作" fixed="right" width="90">
+              <template #default="{ row }">
+                <el-button v-if="box === 'todo' && row.canApprove" link type="success" @click="view(row, true)"><el-icon><DocumentChecked /></el-icon>审核</el-button>
+                <el-button v-else link type="primary" @click="view(row)"><el-icon><View /></el-icon>查看</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
-      </el-card>
+        <pager-bar v-model:page="page" v-model:size="size" v-model:sort="sort" :total="rows.length"
+          sort-placeholder="创建时间倒序" :sort-options="[{ value: 'createdAt:desc', label: '创建时间倒序' }, { value: 'createdAt:asc', label: '创建时间正序' }]" />
+      </section>
     `
   };
 
@@ -1162,68 +1418,92 @@
           try { await refreshBootstrap(); } catch { showLogin(); }
         } else refreshCaptcha();
       });
+      const accountDialog = ref(false);
+      const accountInfo = computed(() => {
+        const user = state.user || {};
+        return [
+          { label: '姓名', value: user.name },
+          { label: '用户名', value: user.username },
+          { label: '所属组织', value: user.organizationId ? relationName('organization', user.organizationId) : '系统管理员' },
+          { label: '手机号', value: user.phone || '—' },
+          { label: '角色', value: user.role === 'ADMIN' ? '系统管理员' : (user.roleName || '业务用户') }
+        ];
+      });
+      const tabsRef = ref(null);
+      const scrollTabs = step => { if (tabsRef.value) tabsRef.value.scrollBy({ left: step, behavior: 'smooth' }); };
       return {
         state, login, loginFormRef, submitLogin, reloadCaptcha, filteredMenus, currentTab, editorTabs, pageMeta, pageContent,
         dashboardScopes, passwordForm, passwordRef, changePassword, openPasswordDialog, logout, forgot,
-        openPage, closeTab, closeOtherTabs, iconComponent, serverDate, isAdmin, relationName, num
+        openPage, closeTab, closeOtherTabs, iconComponent, serverDate, isAdmin, relationName, num,
+        accountDialog, accountInfo, tabsRef, scrollTabs
       };
     },
     template: `
       <section v-if="!state.user" class="login-page">
-        <h1 class="login-brand">项目后勤物业管理系统</h1>
-        <el-card class="login-card" shadow="never">
-          <template #header><h2>账号登录</h2></template>
-          <el-form ref="loginFormRef" :model="login" @submit.prevent="submitLogin">
-            <el-form-item label="用户名/手机号"><el-input v-model="login.username" placeholder="请输入用户名或手机号" autocomplete="username" /></el-form-item>
-            <el-form-item label="密码"><el-input v-model="login.password" type="password" placeholder="请输入密码" autocomplete="current-password" show-password /></el-form-item>
-            <el-form-item label="验证码">
-              <div class="captcha-row">
-                <el-input v-model="login.captcha" placeholder="请输入验证码" maxlength="4" />
-                <button type="button" class="captcha-image" aria-label="刷新验证码" title="点击刷新验证码" @click="reloadCaptcha" v-html="state.captcha?.svg || ''"></button>
-              </div>
-            </el-form-item>
+        <h1 class="login-brand">项目物业管理系统</h1>
+        <div class="login-card">
+          <h2>欢迎登录</h2>
+          <form @submit.prevent="submitLogin">
+            <label class="login-label" for="login-user">用户名/手机号</label>
+            <el-input id="login-user" v-model="login.username" placeholder="请输入用户名或手机号" autocomplete="username" />
+            <label class="login-label" for="login-pass">密码</label>
+            <el-input id="login-pass" v-model="login.password" type="password" placeholder="请输入密码" autocomplete="current-password" show-password />
+            <label class="login-label" for="login-captcha">验证码</label>
+            <div class="captcha-row">
+              <el-input id="login-captcha" v-model="login.captcha" placeholder="请输入验证码" maxlength="4" />
+              <button type="button" class="captcha-image" aria-label="刷新验证码" title="点击刷新验证码" @click="reloadCaptcha" v-html="state.captcha?.svg || ''"></button>
+            </div>
             <p v-if="login.error" role="alert" class="login-error">{{ login.error }}</p>
             <el-button class="login-button" native-type="submit" type="primary" :loading="login.loading">登录</el-button>
-            <el-button class="forgot" link type="primary" @click="forgot">忘记密码？</el-button>
-          </el-form>
-        </el-card>
+            <button type="button" class="forgot" @click="forgot">忘记密码?</button>
+          </form>
+        </div>
+        <p class="login-version">Version 1.0.1</p>
       </section>
 
-      <el-container v-else class="app-shell">
-        <el-header class="app-header">
+      <div v-else class="app-shell">
+        <header class="app-header">
           <div class="header-left">
-            <el-button text aria-label="展开或收起导航" :aria-expanded="!state.collapsed" @click="state.collapsed = !state.collapsed"><el-icon><Menu /></el-icon></el-button>
-            <div class="brand"><span class="brand-mark"><el-icon><OfficeBuilding /></el-icon></span><strong>中建三局三公司后勤物业管理系统</strong></div>
+            <button class="icon-button" type="button" aria-label="展开或收起导航" :aria-expanded="!state.collapsed" @click="state.collapsed = !state.collapsed"><el-icon><Expand /></el-icon></button>
+            <div class="brand"><el-icon class="brand-mark"><Setting /></el-icon><strong>项目物业管理系统</strong></div>
           </div>
           <div class="header-actions">
-            <el-badge :value="state.data.unread || 0" :hidden="!state.data.unread" class="message-badge">
-              <el-button text aria-label="消息" @click="openPage('todo')"><el-icon><Bell /></el-icon><span>消息</span></el-button>
+            <el-badge :value="state.data.unread || 0" :hidden="!state.data.unread">
+              <button class="header-link" type="button" @click="openPage('todo')"><el-icon><Bell /></el-icon><span>消息</span></button>
             </el-badge>
             <el-dropdown>
-              <button class="user-chip" type="button"><el-icon><User /></el-icon><span>{{ state.user.name }}</span><small>@{{ state.user.username }}</small><el-icon><ArrowDown /></el-icon></button>
+              <button class="user-chip" type="button"><el-icon><User /></el-icon><span>{{ state.user.name }}@{{ state.user.username }}</span><el-icon class="chip-caret"><ArrowUp /></el-icon></button>
               <template #dropdown>
-                <el-dropdown-menu>
-                  <div class="dropdown-user"><strong>{{ state.user.name }}</strong><span>{{ state.user.organizationId ? relationName('organization', state.user.organizationId) : '系统管理员' }}</span></div>
-                  <el-dropdown-item @click="openPasswordDialog">修改密码</el-dropdown-item>
-                  <el-dropdown-item divided @click="logout">退出登录</el-dropdown-item>
+                <el-dropdown-menu class="account-menu">
+                  <el-dropdown-item @click="accountDialog = true"><el-icon><User /></el-icon>账户信息</el-dropdown-item>
+                  <el-dropdown-item @click="openPasswordDialog"><el-icon><Key /></el-icon>修改密码</el-dropdown-item>
+                  <el-dropdown-item @click="logout"><el-icon><SwitchButton /></el-icon>退出</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
           </div>
-        </el-header>
-        <el-container class="app-body">
+        </header>
+        <div class="app-body">
           <button v-if="!state.collapsed" class="navigation-scrim" aria-label="关闭导航" @click="state.collapsed = true"></button>
-          <el-aside v-show="!state.collapsed" class="sidebar">
+          <aside v-show="!state.collapsed" class="sidebar">
             <el-menu class="main-menu" :default-active="currentTab?.returnTo || state.active" unique-opened @select="openPage">
               <nav-item v-for="entry in filteredMenus" :key="entry.key || entry.title" :entry="entry" />
             </el-menu>
-          </el-aside>
-          <el-main class="main-area">
+          </aside>
+          <main class="main-area">
             <div class="workspace-tabs-wrap">
-              <el-tabs v-model="state.active" type="card" @tab-remove="closeTab">
-                <el-tab-pane v-for="tab in state.tabs" :key="tab.key" :name="tab.key" :closable="tab.key !== 'todo'"><template #label>{{ tab.title }}</template></el-tab-pane>
-              </el-tabs>
-              <el-dropdown trigger="click"><el-button class="tab-more" text aria-label="标签页操作"><el-icon><MoreFilled /></el-icon></el-button><template #dropdown><el-dropdown-menu><el-dropdown-item @click="closeOtherTabs">关闭其他标签页</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+              <button class="tab-arrow" type="button" aria-label="左移" @click="scrollTabs(-240)"><el-icon><ArrowLeftBold /></el-icon></button>
+              <div ref="tabsRef" class="workspace-tabs">
+                <button v-for="tab in state.tabs" :key="tab.key" type="button" class="workspace-tab" :class="{ active: state.active === tab.key }" @click="state.active = tab.key">
+                  <span>{{ tab.title }}</span>
+                  <el-icon v-if="tab.key !== 'todo'" class="tab-close" @click.stop="closeTab(tab.key)"><Close /></el-icon>
+                </button>
+              </div>
+              <button class="tab-arrow" type="button" aria-label="右移" @click="scrollTabs(240)"><el-icon><ArrowRightBold /></el-icon></button>
+              <el-dropdown trigger="click">
+                <button class="tab-arrow" type="button" aria-label="标签页操作"><el-icon><MoreFilled /></el-icon></button>
+                <template #dropdown><el-dropdown-menu><el-dropdown-item @click="closeOtherTabs">关闭其他标签页</el-dropdown-item></el-dropdown-menu></template>
+              </el-dropdown>
             </div>
             <div ref="pageContent" class="page-content">
               <generic-list v-for="tab in editorTabs" v-show="state.active === tab.key" :key="tab.key" :schema-key="tab.module" :editor-tab="tab" />
@@ -1235,8 +1515,12 @@
               <workflow-page v-else-if="state.active === 'workflowFlow'" />
               <el-empty v-else-if="currentTab?.kind !== 'edit'" description="页面不存在" />
             </div>
-          </el-main>
-        </el-container>
+          </main>
+        </div>
+        <el-dialog v-model="accountDialog" title="账户信息" width="460px">
+          <div class="account-grid"><template v-for="item in accountInfo" :key="item.label"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></template></div>
+          <template #footer><el-button type="primary" @click="accountDialog = false">关闭</el-button></template>
+        </el-dialog>
         <el-dialog v-model="state.passwordDialog" title="修改密码" width="520px">
           <el-form ref="passwordRef" :model="passwordForm" label-width="100px">
             <el-form-item label="当前密码" required><el-input v-model="passwordForm.oldPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
@@ -1245,14 +1529,16 @@
           </el-form>
           <template #footer><el-button @click="state.passwordDialog = false">取消</el-button><el-button type="primary" @click="changePassword">确认修改</el-button></template>
         </el-dialog>
-      </el-container>
+      </div>
     `
   };
+
 
   const app = createApp(Root);
   app.use(ElementPlus, { locale: ElementPlusLocaleZhCn, zIndex: 3000 });
   for (const [name, component] of Object.entries(ElementPlusIconsVue)) app.component(name, component);
   app.component('chart-box', ChartBox);
+  app.component('pager-bar', PagerBar);
   app.component('nav-item', NavItem);
   app.component('workflow-detail', WorkflowDetail);
   app.component('approval-diagram', ApprovalDiagram);
